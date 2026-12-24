@@ -1,9 +1,11 @@
 import Clutter from 'gi://Clutter';
+import GObject from 'gi://GObject';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {OverlayState} from './overlayState.js';
 import {ResultList} from './resultList.js';
 import {executeActivation} from './search/activation.js';
 import {PresentationController} from './search/presentationController.js';
@@ -11,6 +13,42 @@ import {PresentationController} from './search/presentationController.js';
 const OPEN_DURATION_MS = 150;
 const CLOSE_DURATION_MS = 120;
 const SLIDE_OFFSET_PX = 8;
+
+/**
+ * Full-stage backdrop actor that atomically suppresses pointer/touch/scroll
+ * picking across itself and all descendants once Lumon logically closes,
+ * allowing the visual close fade to finish without intercepting desktop input.
+ */
+const LumonBackdrop = GObject.registerClass(
+class LumonBackdrop extends St.Widget {
+    _init() {
+        super._init({
+            style_class: 'lumon-backdrop',
+            reactive: false,
+            visible: false,
+            x: 0,
+            y: 0,
+        });
+        this._acceptInput = false;
+    }
+
+    get acceptInput() {
+        return this._acceptInput;
+    }
+
+    set acceptInput(enabled) {
+        const next = Boolean(enabled);
+        this._acceptInput = next;
+        this.set_reactive(next);
+    }
+
+    vfunc_pick(pickContext) {
+        if (!this._acceptInput)
+            return;
+
+        super.vfunc_pick(pickContext);
+    }
+});
 
 /**
  * Minimal, native St runner overlay with modal keyboard grabbing,
@@ -22,16 +60,11 @@ export class RunnerOverlay {
         this._settings = settings;
         this._positioner = positioner;
         this._searchController = searchController;
-        this._isOpen = false;
-        this._grab = null;
-        this._grabRevokedId = 0;
-        this._previousFocus = null;
-        this._previousFocusDestroyId = 0;
+        this._state = new OverlayState();
         this._lastScaleFactor = 1;
         this._lastGeom = null;
         this._collapsedHeight = 0;
         this._expandDirection = 'down';
-        this._openSeq = 0;
         this._activating = false;
         this._settingSignalIds = [];
         this._backdrop = null;
@@ -59,13 +92,7 @@ export class RunnerOverlay {
                 ? this._settings.get_boolean('close-on-outside-click')
                 : true;
 
-            this._backdrop = new St.Widget({
-                style_class: 'lumon-backdrop',
-                reactive: true,
-                visible: false,
-                x: 0,
-                y: 0,
-            });
+            this._backdrop = new LumonBackdrop();
 
             // St.Bin uses Clutter.BinLayout, which aligns its *child* (_container)
             // using the child's x_expand/y_expand/x_align/y_align properties.
@@ -78,7 +105,7 @@ export class RunnerOverlay {
             this._container = new St.BoxLayout({
                 style_class: 'search-section-content lumon-container',
                 orientation: Clutter.Orientation.VERTICAL,
-                reactive: true,
+                reactive: false,
                 x_expand: true,
                 y_expand: true,
                 x_align: Clutter.ActorAlign.FILL,
@@ -114,7 +141,7 @@ export class RunnerOverlay {
                         const value = this._settings.get_int('max-visible-results');
                         this._presentation?.setMaxVisibleRows(value);
                         this._resultList?.setMaxVisibleResults(value);
-                        if (this._isOpen) {
+                        if (this.isOpen) {
                             this._updateResultListHeight({animate: false});
                             this._resultList?.ensureSelectedVisibleWithoutReveal();
                         }
@@ -122,7 +149,7 @@ export class RunnerOverlay {
                     this._settings.connect('changed::show-result-descriptions', () => {
                         const value = this._settings.get_boolean('show-result-descriptions');
                         this._resultList?.setShowDescriptions(value);
-                        if (this._isOpen) {
+                        if (this.isOpen) {
                             this._updateResultListHeight({animate: false});
                             this._resultList?.ensureSelectedVisibleWithoutReveal();
                         }
@@ -168,7 +195,7 @@ export class RunnerOverlay {
             this._entryTextChangedId = this._entry.clutter_text.connect(
                 'text-changed',
                 () => {
-                    if (this._isOpen)
+                    if (this.isOpen)
                         this._searchController?.search(this._entry.get_text());
                 },
             );
@@ -184,11 +211,19 @@ export class RunnerOverlay {
     }
 
     get isOpen() {
-        return this._isOpen;
+        return this._state ? this._state.isOpen : false;
+    }
+
+    _setInteractive(enabled) {
+        const next = Boolean(enabled);
+        if (this._backdrop)
+            this._backdrop.acceptInput = next;
+        if (this._container)
+            this._container.set_reactive(next);
     }
 
     _onCapturedEvent(event) {
-        if (!this._isOpen)
+        if (!this.isOpen)
             return Clutter.EVENT_PROPAGATE;
 
         const type = event.type();
@@ -196,11 +231,12 @@ export class RunnerOverlay {
             type === Clutter.EventType.TOUCH_BEGIN) {
             const source = event.get_source();
             if (!source || !this._container.contains(source)) {
-                if (this._closeOnOutsideClick)
-                    this.close();
-                else
-                    this._entry?.grab_key_focus();
-                return Clutter.EVENT_STOP;
+                const handled = this._state.handleOutsidePointer({
+                    closeOnOutsideClick: this._closeOnOutsideClick,
+                    onClose: () => this.close(),
+                    onRefocusEntry: () => this._entry?.grab_key_focus(),
+                });
+                return handled ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
             }
         }
 
@@ -208,7 +244,7 @@ export class RunnerOverlay {
     }
 
     _onKeyPressEvent(event) {
-        if (!this._isOpen)
+        if (!this.isOpen)
             return Clutter.EVENT_PROPAGATE;
 
         const keySymbol = event.get_key_symbol();
@@ -245,7 +281,7 @@ export class RunnerOverlay {
     }
 
     _activateSelectedResult() {
-        if (!this._isOpen || !this._resultList)
+        if (!this.isOpen || !this._resultList)
             return false;
 
         const selected = this._resultList.getSelectedItem();
@@ -255,7 +291,7 @@ export class RunnerOverlay {
     _activateResult(item) {
         return executeActivation({
             item,
-            isOpen: this._isOpen,
+            isOpen: this.isOpen,
             isActivating: this._activating,
             expectedQuerySeq: this._searchController
                 ? this._searchController.currentQuerySeq
@@ -265,7 +301,7 @@ export class RunnerOverlay {
             },
             // Release Lumon's modal grab and close before activating the target so
             // focus/confirmation dialogs work natively and input is never blocked.
-            onClose: () => this.close(true, false),
+            onClose: () => this.close(true),
             onAfterActivate: () => {
                 this._activating = false;
             },
@@ -276,7 +312,7 @@ export class RunnerOverlay {
     }
 
     setSearchResults(payload) {
-        if (!this._isOpen || !this._presentation)
+        if (!this.isOpen || !this._presentation)
             return;
 
         if (Array.isArray(payload)) {
@@ -311,59 +347,24 @@ export class RunnerOverlay {
             this._updateResultListHeight({animate: true});
     }
 
-    _savePreviousFocus() {
-        this._clearPreviousFocus();
-
-        const focus = global.stage.get_key_focus();
-        if (!focus || focus === global.stage || this._backdrop.contains(focus))
-            return;
-
-        this._previousFocus = focus;
-        this._previousFocusDestroyId = focus.connect('destroy', () => {
-            this._previousFocus = null;
-            this._previousFocusDestroyId = 0;
-        });
+    _disconnectGrabRevoked(grab, revokedId) {
+        if (revokedId && typeof grab?.disconnect === 'function')
+            grab.disconnect(revokedId);
     }
 
-    _clearPreviousFocus() {
-        if (this._previousFocus && this._previousFocusDestroyId) {
-            this._previousFocus.disconnect(this._previousFocusDestroyId);
-            this._previousFocusDestroyId = 0;
-        }
-        this._previousFocus = null;
-    }
-
-    _isGrabValid(grab) {
-        if (!grab)
-            return false;
-
-        if (typeof grab.is_revoked === 'function' && grab.is_revoked())
-            return false;
-
-        return true;
-    }
-
-    _releaseGrab() {
-        const grab = this._grab;
-        this._grab = null;
-
-        if (!grab)
-            return {released: false, wasRevoked: false};
-
-        if (this._grabRevokedId && typeof grab.disconnect === 'function') {
-            grab.disconnect(this._grabRevokedId);
-            this._grabRevokedId = 0;
-        }
-
-        const wasRevoked = typeof grab.is_revoked === 'function' && grab.is_revoked();
-
+    _popModalGrab(grab) {
         try {
             Main.popModal(grab);
         } catch (e) {
             console.warn(`[Lumon] Failed to release modal grab: ${e}`);
         }
+    }
 
-        return {released: true, wasRevoked};
+    _releaseGrab() {
+        return this._state.releaseGrab({
+            onDisconnectRevoked: (grab, id) => this._disconnectGrabRevoked(grab, id),
+            onReleaseGrab: grab => this._popModalGrab(grab),
+        });
     }
 
     _getContainerChrome(width) {
@@ -472,181 +473,131 @@ export class RunnerOverlay {
         return geom;
     }
 
-    open() {
-        if (this._isOpen)
-            return true;
+    _finishHide() {
+        this._presentation?.reset();
+        this._resultList?.clear({animate: false});
+        this._entry?.set_text('');
+        this._container?.set_opacity(255);
+        this._container?.set_translation(0, 0, 0);
+        this._backdrop?.hide();
+    }
 
+    open() {
         if (!this._backdrop || !this._container || !this._entry)
             return false;
 
-        // Invalidate any unfinished close callback and clear stale content
-        // before showing the overlay so reopening never flashes old results.
-        this._openSeq++;
-        this._activating = false;
-        this._container.remove_all_transitions();
-        this._searchController?.cancel();
-        this._presentation?.reset();
-        this._resultList?.clear({animate: false});
-        this._entry.set_text('');
+        return this._state.open({
+            onReset: () => {
+                this._activating = false;
+                this._container.remove_all_transitions();
+                this._searchController?.cancel();
+                this._presentation?.reset();
+                this._resultList?.clear({animate: false});
+                this._entry.set_text('');
+            },
+            onSetInteractive: enabled => this._setInteractive(enabled),
+            onPrepareLayout: () => {
+                this._positioner.lockCurrentMonitor?.();
+                const previewGeom = this._positioner.computeGeometry(0);
+                if (!previewGeom)
+                    return null;
 
-        this._positioner.lockCurrentMonitor?.();
-        const previewGeom = this._positioner.computeGeometry(0);
-        if (!previewGeom) {
-            this._positioner.clearMonitorLock?.();
-            return false;
-        }
+                this._backdrop.set_size(global.stage.width, global.stage.height);
+                this._backdrop.show();
+                Main.uiGroup.set_child_above_sibling(this._backdrop, null);
 
-        this._savePreviousFocus();
-
-        this._backdrop.set_size(global.stage.width, global.stage.height);
-        this._backdrop.show();
-        Main.uiGroup.set_child_above_sibling(this._backdrop, null);
-
-        const geom = this._applyLayout();
-        if (!geom) {
-            this._backdrop.hide();
-            this._clearPreviousFocus();
-            this._positioner.clearMonitorLock?.();
-            return false;
-        }
-
-        let grab = null;
-        try {
-            grab = Main.pushModal(this._backdrop, {
-                actionMode: Shell.ActionMode.POPUP,
-            });
-        } catch (e) {
-            console.error(`[Lumon] Failed to acquire modal grab: ${e}`);
-        }
-
-        if (!this._isGrabValid(grab)) {
-            if (grab) {
+                return this._applyLayout();
+            },
+            onAcquireGrab: () => {
                 try {
-                    Main.popModal(grab);
+                    return Main.pushModal(this._backdrop, {
+                        actionMode: Shell.ActionMode.POPUP,
+                    });
                 } catch (e) {
-                    console.warn(`[Lumon] Failed to release invalid modal grab: ${e}`);
+                    console.error(`[Lumon] Failed to acquire modal grab: ${e}`);
+                    return null;
                 }
-            }
-            this._backdrop.hide();
-            this._clearPreviousFocus();
-            this._positioner.clearMonitorLock?.();
-            return false;
-        }
-
-        this._grab = grab;
-        if (typeof grab.connect === 'function') {
-            this._grabRevokedId = grab.connect('notify::revoked', () => {
-                if (this._grab === grab && grab.is_revoked())
-                    this.close(true);
-            });
-        }
-        this._isOpen = true;
-
-        this._entry.grab_key_focus();
-
-        const slideSign = geom.expandDirection === 'up' ? 1 : -1;
-        const slideOffset = Math.round(SLIDE_OFFSET_PX * geom.scaleFactor) * slideSign;
-        if (St.Settings.get().enable_animations) {
-            this._container.set_opacity(0);
-            this._container.set_translation(0, slideOffset, 0);
-            this._container.ease({
-                opacity: 255,
-                translation_y: 0,
-                duration: OPEN_DURATION_MS,
-                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            });
-        } else {
-            this._container.set_opacity(255);
-            this._container.set_translation(0, 0, 0);
-        }
-
-        return true;
+            },
+            onReleaseGrab: grab => this._popModalGrab(grab),
+            onBindRevoked: (grab, shouldClose) => {
+                if (typeof grab.connect !== 'function')
+                    return 0;
+                return grab.connect('notify::revoked', () => {
+                    if (shouldClose())
+                        this.close(true);
+                });
+            },
+            onFocusEntry: () => {
+                this._entry.grab_key_focus();
+            },
+            onStartOpenAnim: geom => {
+                const slideSign = geom.expandDirection === 'up' ? 1 : -1;
+                const slideOffset = Math.round(SLIDE_OFFSET_PX * geom.scaleFactor) * slideSign;
+                if (St.Settings.get().enable_animations) {
+                    this._container.set_opacity(0);
+                    this._container.set_translation(0, slideOffset, 0);
+                    this._container.ease({
+                        opacity: 255,
+                        translation_y: 0,
+                        duration: OPEN_DURATION_MS,
+                        mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                    });
+                } else {
+                    this._container.set_opacity(255);
+                    this._container.set_translation(0, 0, 0);
+                }
+            },
+            onAbort: () => {
+                this._backdrop?.hide();
+                this._positioner?.clearMonitorLock?.();
+            },
+        });
     }
 
-    close(immediate = false, restoreFocus = true) {
-        if (!this._isOpen) {
-            this._positioner?.clearMonitorLock?.();
-            if (immediate && this._backdrop) {
-                this._openSeq++;
+    close(immediate = false) {
+        this._state.close({
+            immediate,
+            animateEnabled: Boolean(this._container && this._backdrop && St.Settings.get().enable_animations),
+            onSetInteractive: enabled => this._setInteractive(enabled),
+            onClearMonitorLock: () => this._positioner?.clearMonitorLock?.(),
+            onCancelSearch: () => this._searchController?.cancel(),
+            onDisconnectRevoked: (grab, id) => this._disconnectGrabRevoked(grab, id),
+            onReleaseGrab: grab => this._popModalGrab(grab),
+            onImmediateFinish: () => {
                 this._container?.remove_all_transitions();
-                this._presentation?.reset();
-                this._resultList?.clear({animate: false});
-                this._entry?.set_text('');
-                this._container?.set_opacity(255);
-                this._container?.set_translation(0, 0, 0);
-                this._backdrop.hide();
-            }
-            return;
-        }
-
-        const closeSeq = ++this._openSeq;
-        this._isOpen = false;
-        this._positioner?.clearMonitorLock?.();
-
-        this._searchController?.cancel();
-
-        const {wasRevoked} = this._releaseGrab();
-
-        const previousFocus = this._previousFocus;
-        this._clearPreviousFocus();
-        if (restoreFocus && !wasRevoked && previousFocus &&
-            previousFocus !== global.stage && previousFocus.mapped) {
-            previousFocus.grab_key_focus();
-        }
-
-        if (!this._container || !this._backdrop) {
-            this._presentation?.reset();
-            this._resultList?.clear({animate: false});
-            this._entry?.set_text('');
-            return;
-        }
-
-        this._container.remove_all_transitions();
-
-        if (immediate || !St.Settings.get().enable_animations) {
-            this._presentation?.reset();
-            this._resultList?.clear({animate: false});
-            this._entry?.set_text('');
-            this._container.set_opacity(255);
-            this._container.set_translation(0, 0, 0);
-            this._backdrop.hide();
-            return;
-        }
-
-        // Preserve visible content during the close fade/slide and clear it
-        // once the animation finishes (guarded against rapid reopening).
-        const slideSign = this._expandDirection === 'up' ? 1 : -1;
-        const slideOffset = Math.round(SLIDE_OFFSET_PX * this._lastScaleFactor) * slideSign;
-        this._container.ease({
-            opacity: 0,
-            translation_y: slideOffset,
-            duration: CLOSE_DURATION_MS,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            onComplete: () => {
-                if (this._isOpen || closeSeq !== this._openSeq ||
-                    !this._backdrop || !this._container) {
+                this._finishHide();
+            },
+            onStartCloseAnim: onComplete => {
+                this._container.remove_all_transitions();
+                // Preserve visible content during the close fade/slide while
+                // LumonBackdrop.vfunc_pick already passes all input through.
+                const slideSign = this._expandDirection === 'up' ? 1 : -1;
+                const slideOffset = Math.round(SLIDE_OFFSET_PX * this._lastScaleFactor) * slideSign;
+                this._container.ease({
+                    opacity: 0,
+                    translation_y: slideOffset,
+                    duration: CLOSE_DURATION_MS,
+                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                    onComplete,
+                });
+            },
+            onCompleteCloseAnim: () => {
+                if (!this._backdrop || !this._container)
                     return;
-                }
-
-                this._backdrop.hide();
-                this._presentation?.reset();
-                this._resultList?.clear({animate: false});
-                this._entry?.set_text('');
-                this._container.set_opacity(255);
-                this._container.set_translation(0, 0, 0);
+                this._finishHide();
             },
         });
     }
 
     toggle() {
-        if (this._isOpen)
+        if (this.isOpen)
             this.close();
         else
             this.open();
     }
 
     reposition() {
-        if (!this._isOpen)
+        if (!this.isOpen)
             return;
 
         if (this._container) {
@@ -710,7 +661,7 @@ export class RunnerOverlay {
                 safe('setting listener', () => settings.disconnect(id));
         }
 
-        safe('previous focus', () => this._clearPreviousFocus());
+        safe('disable input picking', () => this._setInteractive(false));
 
         const presentation = this._presentation;
         this._presentation = null;

@@ -59,6 +59,7 @@ import {
 } from '../src/search/providerConfig.js';
 import {PREFIX_LIST, parseSearchQuery} from '../src/search/queryParser.js';
 import {ExtensionLifecycle} from '../src/lifecycle.js';
+import {OverlayState} from '../src/overlayState.js';
 import {SearchController} from '../src/search/searchController.js';
 
 let passed = 0;
@@ -2415,6 +2416,238 @@ async function main() {
         assert(firstFailed, 'first attempt should fail');
         retry.enable();
         retry.disable();
+    });
+
+    await runTest('OverlayState delegates modal focus to native stack and releases input immediately on close (LUM-016, LUM-017)', () => {
+        function makeMockShellStack() {
+            const stack = [];
+            let currentFocus = {name: 'app-window', mapped: true};
+            let popCount = 0;
+
+            return {
+                get focus() {
+                    return currentFocus;
+                },
+                set focus(actor) {
+                    currentFocus = actor;
+                },
+                get popCount() {
+                    return popCount;
+                },
+                get depth() {
+                    return stack.length;
+                },
+                pushModal(actor) {
+                    const listeners = new Map();
+                    let nextId = 1;
+                    let revoked = false;
+                    const grab = {
+                        is_revoked: () => revoked,
+                        revoke() {
+                            revoked = true;
+                            for (const fn of listeners.values())
+                                fn();
+                        },
+                        connect(sig, fn) {
+                            if (sig !== 'notify::revoked')
+                                return 0;
+                            const id = nextId++;
+                            listeners.set(id, fn);
+                            return id;
+                        },
+                        disconnect(id) {
+                            listeners.delete(id);
+                        },
+                    };
+                    stack.push({actor, grab, prevFocus: currentFocus});
+                    currentFocus = actor;
+                    return grab;
+                },
+                popModal(grab) {
+                    const idx = stack.findIndex(r => r.grab === grab);
+                    assert(idx >= 0, 'incorrect pop');
+                    popCount++;
+                    const rec = stack[idx];
+                    if (idx === stack.length - 1) {
+                        currentFocus = rec.prevFocus;
+                    } else {
+                        for (let i = stack.length - 1; i > idx; i--)
+                            stack[i].prevFocus = stack[i - 1].prevFocus;
+                    }
+                    stack.splice(idx, 1);
+                },
+            };
+        }
+
+        // 1. Ordinary animated close: input released immediately, visual hide deferred, focus restored natively.
+        const shell = makeMockShellStack();
+        const state = new OverlayState();
+        const interactiveLog = [];
+        let closeCompleteCb = null;
+        let finishedCount = 0;
+
+        const opened = state.open({
+            onSetInteractive: v => interactiveLog.push(v),
+            onPrepareLayout: () => true,
+            onAcquireGrab: () => shell.pushModal({name: 'lumon-backdrop'}),
+            onReleaseGrab: g => shell.popModal(g),
+            onBindRevoked: (g, shouldClose) => g.connect('notify::revoked', () => {
+                if (shouldClose())
+                    state.close({immediate: true, onReleaseGrab: gr => shell.popModal(gr)});
+            }),
+            onFocusEntry: () => {
+                shell.focus = {name: 'lumon-entry'};
+            },
+        });
+        assert(opened && state.isOpen && state.acceptInput, 'overlay should open interactive');
+        assertEqual(shell.focus.name, 'lumon-entry');
+
+        state.close({
+            immediate: false,
+            animateEnabled: true,
+            onSetInteractive: v => interactiveLog.push(v),
+            onReleaseGrab: g => shell.popModal(g),
+            onDisconnectRevoked: (g, id) => g.disconnect(id),
+            onStartCloseAnim: cb => {
+                closeCompleteCb = cb;
+            },
+            onCompleteCloseAnim: () => {
+                finishedCount++;
+            },
+        });
+        assertEqual(state.isOpen, false, 'logically closed immediately');
+        assertEqual(state.acceptInput, false, 'input picking disabled immediately during close fade');
+        assertEqual(finishedCount, 0, 'visual hide deferred until animation completion');
+        assertEqual(shell.focus.name, 'app-window', 'native popModal restores previous focus');
+
+        // Repeated close() never releases grab twice.
+        state.close({immediate: true, onReleaseGrab: g => shell.popModal(g)});
+        assertEqual(shell.popCount, 1, 'grab must only be popped once');
+
+        // Stale close callback after reopen must not hide or disable reopened overlay.
+        const staleCb = closeCompleteCb;
+        state.open({
+            onSetInteractive: v => interactiveLog.push(v),
+            onPrepareLayout: () => true,
+            onAcquireGrab: () => shell.pushModal({name: 'lumon-backdrop'}),
+            onReleaseGrab: g => shell.popModal(g),
+            onFocusEntry: () => {
+                shell.focus = {name: 'lumon-entry'};
+            },
+        });
+        assert(state.isOpen && state.acceptInput, 'reopen restores interactivity');
+        staleCb();
+        assert(state.isOpen && state.acceptInput, 'stale close callback ignored after reopen');
+
+        // 2. Higher-priority modal pushed above Lumon preserves higher modal's focus on close/destroy.
+        const lockModal = {name: 'lock-screen'};
+        shell.pushModal(lockModal);
+        assertEqual(shell.focus, lockModal);
+        state.close({
+            immediate: true,
+            onSetInteractive: v => interactiveLog.push(v),
+            onReleaseGrab: g => shell.popModal(g),
+        });
+        assertEqual(shell.focus, lockModal, 'closing Lumon under lock screen must preserve lock screen focus');
+        assertEqual(state.acceptInput, false);
+
+        // 3. Externally revoked grab closes immediately without double-pop or focus override.
+        const shellRevoke = makeMockShellStack();
+        const stateRevoke = new OverlayState();
+        let activeGrab = null;
+        stateRevoke.open({
+            onSetInteractive: () => {},
+            onPrepareLayout: () => true,
+            onAcquireGrab: () => {
+                activeGrab = shellRevoke.pushModal({name: 'lumon-backdrop'});
+                return activeGrab;
+            },
+            onReleaseGrab: g => shellRevoke.popModal(g),
+            onBindRevoked: (g, shouldClose) => g.connect('notify::revoked', () => {
+                if (shouldClose()) {
+                    stateRevoke.close({
+                        immediate: true,
+                        onReleaseGrab: gr => shellRevoke.popModal(gr),
+                        onDisconnectRevoked: (gr, id) => gr.disconnect(id),
+                    });
+                }
+            }),
+        });
+        activeGrab.revoke();
+        assertEqual(stateRevoke.isOpen, false, 'revoked grab closes overlay immediately');
+        assertEqual(shellRevoke.popCount, 1, 'revoked grab popped exactly once');
+
+        // 4. Failed modal acquisition aborts cleanly with acceptInput false.
+        let aborted = false;
+        const failState = new OverlayState();
+        const ok = failState.open({
+            onSetInteractive: () => {},
+            onPrepareLayout: () => true,
+            onAcquireGrab: () => {
+                throw new Error('grab failed');
+            },
+            onAbort: () => {
+                aborted = true;
+            },
+        });
+        assertEqual(ok, false);
+        assertEqual(aborted, true);
+        assertEqual(failState.isOpen, false);
+        assertEqual(failState.acceptInput, false);
+
+        // 5. Outside pointer with closeOnOutsideClick=false consumes and refocuses while open.
+        let refocused = false;
+        const consumed = failState.handleOutsidePointer({
+            closeOnOutsideClick: false,
+            onRefocusEntry: () => {
+                refocused = true;
+            },
+        });
+        assertEqual(consumed, false, 'closed overlay must not consume outside pointer');
+        assertEqual(refocused, false);
+
+        const openState = new OverlayState();
+        openState.open({onPrepareLayout: () => true, onAcquireGrab: () => shellRevoke.pushModal({name: 'lumon'})});
+        assert(openState.handleOutsidePointer({
+            closeOnOutsideClick: false,
+            onRefocusEntry: () => {
+                refocused = true;
+            },
+        }));
+        assert(refocused, 'open overlay with close-on-outside-click=false refocuses entry');
+        assert(openState.isOpen);
+
+        // 6. Successful activation releases grab/input before activate callback runs.
+        const actOrder = [];
+        let grabbed = true;
+        const activated = executeActivation({
+            item: {
+                key: 'a',
+                providerId: 'applications',
+                id: 'app.desktop',
+                querySeq: 1,
+                activate: () => {
+                    assertEqual(openState.isOpen, false, 'overlay must be closed during activate()');
+                    assertEqual(openState.acceptInput, false, 'input must be released during activate()');
+                    assertEqual(grabbed, false, 'grab must be released during activate()');
+                    actOrder.push('activate');
+                },
+            },
+            isOpen: openState.isOpen,
+            expectedQuerySeq: 1,
+            onClose: () => {
+                openState.close({
+                    immediate: true,
+                    onReleaseGrab: g => {
+                        grabbed = false;
+                        shellRevoke.popModal(g);
+                        actOrder.push('popModal');
+                    },
+                });
+            },
+        });
+        assert(activated);
+        assertEqual(actOrder, ['popModal', 'activate']);
     });
 }
 
