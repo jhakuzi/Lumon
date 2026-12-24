@@ -148,11 +148,12 @@ app.connect('activate', () => {
         settings.set_boolean('follow-gnome-search-settings', false);
         flush();
 
-        // Exercise provider row context-menu construction and clean unparenting.
+        // Exercise provider row context-menu construction, plain-text title rendering, and clean unparenting.
+        const markupName = 'Files & <Folders> "Test" <b>Bold</b>';
         const testRow = createProviderRow({
             provider: {
                 id: 'org.example.Test.desktop',
-                name: 'Test Provider',
+                name: markupName,
                 icon: null,
                 gnomeAllowed: true,
                 effectiveEnabled: true,
@@ -166,6 +167,8 @@ app.connect('activate', () => {
         });
         if (!testRow.popover)
             throw new Error('Expected movable provider row to expose a context menu popover');
+        if (testRow.row.use_markup !== false || testRow.row.title !== markupName)
+            throw new Error('Expected provider row to render external provider name as plain text');
         testRow.cleanup();
         flush();
 

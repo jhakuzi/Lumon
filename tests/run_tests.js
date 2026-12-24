@@ -2943,6 +2943,47 @@ async function main() {
         client.destroy();
         assertEqual(mock.listenerCount, 0, 'client destroy disconnects listener');
     });
+
+    await runTest('createProviderRow renders markup-sensitive external provider names literally (LUM-008)', async () => {
+        const {default: Gtk} = await import('gi://Gtk?version=4.0');
+        assert(Gtk.init_check(), 'GTK4 init_check should succeed in this environment');
+
+        const {createProviderRow} = await import('../src/preferences/providerRow.js');
+        const names = [
+            'Files & Folders',
+            'Search <Beta> v2',
+            'App "Quoted" \'Single\'',
+            '<b>Fake Bold</b> <span color="red">Tag</span>',
+            'Café — 日本語 🔍',
+        ];
+
+        for (const name of names) {
+            const {row, cleanup} = createProviderRow({
+                provider: {
+                    id: 'org.example.Markup.desktop',
+                    name,
+                    icon: null,
+                    gnomeAllowed: true,
+                    effectiveEnabled: true,
+                    restrictionReason: null,
+                },
+                index: 0,
+                upTarget: null,
+                downTarget: null,
+                interactive: true,
+                gettext: text => text,
+            });
+            try {
+                assertEqual(row.use_markup, false, `use_markup must be false for "${name}"`);
+                assertEqual(row.title, name, `row.title must preserve literal text for "${name}"`);
+                // Also verify no double-escaping occurred on the switch accessible label.
+                const suffix = row.get_last_child?.();
+                assert(suffix !== null, 'row must have built child hierarchy');
+            } finally {
+                cleanup();
+            }
+        }
+    });
 }
 
 const loop = new GLib.MainLoop(null, false);

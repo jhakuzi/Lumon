@@ -63,6 +63,7 @@ export function createProviderRow({
     const row = new Adw.ActionRow({
         title: provider.name,
         subtitle,
+        use_markup: false,
         activatable: false,
         sensitive: !isRestricted,
         focusable: canReorder,
