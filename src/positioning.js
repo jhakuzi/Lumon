@@ -1,13 +1,19 @@
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-const BASE_MARGIN_PX = 16;
+import {
+    MIN_USABLE_RESULTS_PX,
+    computeAnchorGeometry,
+    resolveTargetMonitor,
+} from './positionMath.js';
 
 const LAYOUT_SETTING_KEYS = [
     'width',
     'monitor-mode',
     'monitor-index',
+    'monitor-connector',
     'position-preset',
     'top-margin-percent',
     'offset-x',
@@ -24,29 +30,142 @@ export class Positioner {
         this._onLayoutChanged = onLayoutChanged;
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._settingSignalIds = [];
+        this._lockedMonitor = null;
+        this._notifyIdleId = 0;
 
         this._monitorsChangedId = Main.layoutManager.connect(
             'monitors-changed',
-            () => this._notifyLayoutChanged(),
+            () => this._scheduleLayoutChanged(),
         );
 
         this._scaleFactorChangedId = this._themeContext.connect(
             'notify::scale-factor',
-            () => this._notifyLayoutChanged(),
+            () => this._scheduleLayoutChanged(),
         );
 
         for (const key of LAYOUT_SETTING_KEYS) {
             const id = this._settings.connect(
                 `changed::${key}`,
-                () => this._notifyLayoutChanged(),
+                () => {
+                    if ((key === 'monitor-mode' ||
+                        key === 'monitor-connector' ||
+                        key === 'monitor-index') &&
+                        this._settings.get_string('monitor-mode') !== 'current') {
+                        this._lockedMonitor = null;
+                    }
+                    this._scheduleLayoutChanged();
+                },
             );
             this._settingSignalIds.push(id);
         }
     }
 
-    _notifyLayoutChanged() {
-        if (this._onLayoutChanged)
-            this._onLayoutChanged();
+    _scheduleLayoutChanged() {
+        if (this._notifyIdleId || !this._onLayoutChanged)
+            return;
+
+        this._notifyIdleId = GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
+            this._notifyIdleId = 0;
+            this._onLayoutChanged?.();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _getMonitorManager() {
+        try {
+            return global.backend?.get_monitor_manager?.() ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    _buildMonitorDescriptors(savedConnector = '') {
+        const shellMonitors = Main.layoutManager.monitors ?? [];
+        const monitorManager = this._getMonitorManager();
+
+        let savedConnectorIndex = -1;
+        if (savedConnector && monitorManager &&
+            typeof monitorManager.get_monitor_for_connector === 'function') {
+            try {
+                savedConnectorIndex = monitorManager.get_monitor_for_connector(savedConnector);
+            } catch {
+                savedConnectorIndex = -1;
+            }
+        }
+
+        const descriptors = [];
+        for (const mon of shellMonitors) {
+            if (!mon)
+                continue;
+            descriptors.push({
+                index: mon.index,
+                connector: mon.index === savedConnectorIndex ? savedConnector : '',
+                x: mon.x,
+                y: mon.y,
+                width: mon.width,
+                height: mon.height,
+                shellMonitor: mon,
+            });
+        }
+
+        return descriptors;
+    }
+
+    _resolveMonitor() {
+        const mode = this._settings.get_string('monitor-mode');
+        const monitorConnector = this._settings.get_string('monitor-connector');
+        const monitorIndex = this._settings.get_int('monitor-index');
+        const descriptors = this._buildMonitorDescriptors(monitorConnector);
+        const currentMonitor = Main.layoutManager.currentMonitor;
+        const primaryMonitor = Main.layoutManager.primaryMonitor;
+
+        const resolved = resolveTargetMonitor({
+            mode,
+            monitorConnector,
+            monitorIndex,
+            monitors: descriptors,
+            currentMonitorIndex: currentMonitor ? currentMonitor.index : -1,
+            primaryMonitorIndex: primaryMonitor ? primaryMonitor.index : -1,
+            lockedMonitor: mode === 'current' ? this._lockedMonitor : null,
+        });
+
+        if (!resolved || !resolved.monitor)
+            return null;
+
+        return {
+            monitor: resolved.monitor.shellMonitor ?? resolved.monitor,
+            connector: resolved.monitor.connector || null,
+            usedFallback: resolved.usedFallback,
+        };
+    }
+
+    /**
+     * Locks the currently resolved monitor while Lumon is open in 'current'
+     * mode so pointer movement does not shift the overlay across monitors.
+     */
+    lockCurrentMonitor() {
+        if (this._settings?.get_string('monitor-mode') !== 'current') {
+            this._lockedMonitor = null;
+            return;
+        }
+
+        const resolved = this._resolveMonitor();
+        if (!resolved || !resolved.monitor) {
+            this._lockedMonitor = null;
+            return;
+        }
+
+        this._lockedMonitor = {
+            index: resolved.monitor.index,
+            connector: resolved.connector,
+        };
+    }
+
+    /**
+     * Releases any monitor lock acquired on overlay open.
+     */
+    clearMonitorLock() {
+        this._lockedMonitor = null;
     }
 
     /**
@@ -55,88 +174,58 @@ export class Positioner {
      * @returns {object|null} Monitor descriptor from Main.layoutManager, or null.
      */
     getTargetMonitor() {
-        const mode = this._settings.get_string('monitor-mode');
-        const monitors = Main.layoutManager.monitors;
-
-        if (mode === 'primary')
-            return Main.layoutManager.primaryMonitor ?? null;
-
-        if (mode === 'index') {
-            const index = this._settings.get_int('monitor-index');
-            if (index >= 0 && index < monitors.length && monitors[index])
-                return monitors[index];
-        }
-
-        return Main.layoutManager.currentMonitor
-            ?? Main.layoutManager.primaryMonitor
-            ?? null;
+        return this._resolveMonitor()?.monitor ?? null;
     }
 
     /**
-     * Computes scaled and clamped stage coordinates and width for the overlay.
+     * Computes scaled and clamped stage coordinates, expansion direction,
+     * anchor-box geometry, and width for the overlay.
      *
-     * @param {number} [preferredHeight=0] Expected overlay height in stage pixels.
+     * @param {number} [preferredHeight=0] Collapsed entry-only height in stage pixels.
      * @returns {object|null} Computed geometry or null if no monitor is available.
      */
     computeGeometry(preferredHeight = 0) {
-        const monitor = this.getTargetMonitor();
-        if (!monitor)
+        const resolved = this._resolveMonitor();
+        if (!resolved || !resolved.monitor)
             return null;
 
+        const {monitor, usedFallback} = resolved;
         const workArea = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
         if (!workArea)
             return null;
 
+        // Under Wayland logical monitor scaling, work-area coordinates are already
+        // in stage pixels; scale only logical pixel settings by St's scale_factor
+        // (never multiply by monitor.geometry_scale to avoid double scaling).
         const scaleFactor = this._themeContext.scale_factor || 1;
-        const margin = Math.round(BASE_MARGIN_PX * scaleFactor);
-        const desiredWidth = Math.round(this._settings.get_int('width') * scaleFactor);
+        const geom = computeAnchorGeometry({
+            workArea,
+            scaleFactor,
+            desiredWidth: this._settings.get_int('width'),
+            collapsedHeight: preferredHeight,
+            positionPreset: this._settings.get_string('position-preset'),
+            edgeMarginPercent: this._settings.get_int('top-margin-percent'),
+            offsetX: this._settings.get_int('offset-x'),
+            offsetY: this._settings.get_int('offset-y'),
+            minResultsHeight: Math.round(MIN_USABLE_RESULTS_PX * scaleFactor),
+        });
 
-        const width = workArea.width <= margin * 2
-            ? Math.max(1, workArea.width)
-            : Math.min(desiredWidth, Math.max(1, workArea.width - margin * 2));
-
-        const offsetX = Math.round(this._settings.get_int('offset-x') * scaleFactor);
-        const offsetY = Math.round(this._settings.get_int('offset-y') * scaleFactor);
-
-        const horizMargin = Math.min(
-            margin,
-            Math.max(0, Math.floor((workArea.width - width) / 2)),
-        );
-        const rawX = workArea.x + Math.round((workArea.width - width) / 2) + offsetX;
-        const minX = workArea.x + horizMargin;
-        const maxX = Math.max(minX, workArea.x + workArea.width - width - horizMargin);
-        const x = Math.max(minX, Math.min(rawX, maxX));
-
-        const preset = this._settings.get_string('position-preset');
-        let baseY;
-        if (preset === 'center') {
-            baseY = workArea.y + Math.round((workArea.height - preferredHeight) / 2);
-        } else if (preset === 'custom') {
-            baseY = workArea.y;
-        } else {
-            const topMarginPercent = this._settings.get_int('top-margin-percent');
-            baseY = workArea.y + Math.round(workArea.height * (topMarginPercent / 100));
-        }
-
-        const vertMargin = workArea.height > preferredHeight + margin * 2 ? margin : 0;
-        const rawY = baseY + offsetY;
-        const minY = workArea.y + vertMargin;
-        const maxY = Math.max(minY, workArea.y + workArea.height - preferredHeight - vertMargin);
-        const y = Math.max(minY, Math.min(rawY, maxY));
-        const maxHeight = Math.max(preferredHeight, (workArea.y + workArea.height - vertMargin) - y);
+        if (!geom)
+            return null;
 
         return {
-            x,
-            y,
-            width,
-            maxHeight,
-            scaleFactor,
-            workArea,
+            ...geom,
             monitor,
+            usedFallback,
         };
     }
 
     destroy() {
+        if (this._notifyIdleId) {
+            GLib.source_remove(this._notifyIdleId);
+            this._notifyIdleId = 0;
+        }
+
         if (this._monitorsChangedId) {
             Main.layoutManager.disconnect(this._monitorsChangedId);
             this._monitorsChangedId = 0;
@@ -152,7 +241,7 @@ export class Positioner {
                 this._settings.disconnect(id);
         }
         this._settingSignalIds = [];
-
+        this._lockedMonitor = null;
         this._themeContext = null;
         this._settings = null;
         this._onLayoutChanged = null;

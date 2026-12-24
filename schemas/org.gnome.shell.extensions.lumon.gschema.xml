@@ -39,36 +39,51 @@
       <choices>
         <choice value="current"/>
         <choice value="primary"/>
+        <choice value="connector"/>
         <choice value="index"/>
       </choices>
       <default>'current'</default>
       <summary>Monitor selection mode</summary>
-      <description>Which monitor displays the overlay: current, primary, or an explicit monitor index.</description>
+      <description>Which monitor displays the overlay: current, primary, a specific connector, or a legacy monitor index.</description>
+    </key>
+
+    <key name="monitor-connector" type="s">
+      <default>''</default>
+      <summary>Monitor connector</summary>
+      <description>Stable monitor connector identifier (for example DP-1) used when monitor-mode is set to connector.</description>
     </key>
 
     <key name="monitor-index" type="i">
       <range min="0" max="16"/>
       <default>0</default>
       <summary>Monitor index</summary>
-      <description>Zero-based monitor index used when monitor-mode is set to index.</description>
+      <description>Zero-based monitor index used when monitor-mode is set to index (legacy compatibility).</description>
     </key>
 
     <key name="position-preset" type="s">
       <choices>
-        <choice value="top"/>
+        <choice value="top-left"/>
+        <choice value="top-center"/>
+        <choice value="top-right"/>
+        <choice value="center-left"/>
         <choice value="center"/>
+        <choice value="center-right"/>
+        <choice value="bottom-left"/>
+        <choice value="bottom-center"/>
+        <choice value="bottom-right"/>
+        <choice value="top"/>
         <choice value="custom"/>
       </choices>
-      <default>'top'</default>
-      <summary>Vertical position preset</summary>
-      <description>Vertical placement preset within the target monitor work area.</description>
+      <default>'top-center'</default>
+      <summary>Anchor position preset</summary>
+      <description>Anchor position within the target monitor work area. Legacy values top and custom remain supported for backward compatibility.</description>
     </key>
 
     <key name="top-margin-percent" type="i">
       <range min="0" max="80"/>
       <default>15</default>
-      <summary>Top margin percentage</summary>
-      <description>Distance from the top of the monitor work area as a percentage when position-preset is top.</description>
+      <summary>Distance from edge percentage</summary>
+      <description>Vertical distance from the selected top or bottom work-area edge as a percentage.</description>
     </key>
 
     <key name="offset-x" type="i">
