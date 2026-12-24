@@ -53,7 +53,7 @@ export class ExtensionLifecycle {
                 settings: this._settings,
                 onProvidersChanged: (providers, meta = {}) => {
                     this._searchController?.setProviders(providers, meta);
-                    this._overlay?.onProvidersChanged(providers);
+                    this._overlay?.onProvidersChanged(providers, meta);
                 },
             });
 

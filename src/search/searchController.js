@@ -54,7 +54,8 @@ export class SearchController {
         this._querySeq = 0;
         this._currentRawQuery = '';
         this._currentQuery = '';
-        this._currentTerms = [];
+        this._currentSemanticKey = '';
+        this._currentStatusMessage = '';
         this._lastCategoryKey = 'global';
         this._hasPublishedForCurrentQuery = false;
         this._lastPublishedSignature = null;
@@ -82,7 +83,7 @@ export class SearchController {
         this._providerStates.clear();
 
         if (!this._destroyed && this._currentRawQuery)
-            this.search(this._currentRawQuery);
+            this.search(this._currentRawQuery, {force: true});
     }
 
     setLocalCapabilities(capabilities) {
@@ -155,8 +156,8 @@ export class SearchController {
         if (this._currentRawQuery) {
             if (needsRequery) {
                 this._providerStates.clear();
-                this.search(this._currentRawQuery);
-            } else if (changedActive) {
+                this.search(this._currentRawQuery, {force: true});
+            } else if (changedActive && !this._currentStatusMessage) {
                 this._clearFlushSource();
                 this._publish();
             }
@@ -178,6 +179,7 @@ export class SearchController {
     }
 
     _emitStatus({seq, query, statusMessage, categoryChanged}) {
+        this._currentStatusMessage = statusMessage;
         this._hasPublishedForCurrentQuery = true;
         this._lastPublishedSignature = buildSnapshotSignature(
             query,
@@ -201,25 +203,37 @@ export class SearchController {
      * Executes a progressive search for the given input string.
      *
      * @param {string} rawQuery Raw text from the search entry.
+     * @param {{force?: boolean}} [options={}] Force re-execution even if normalized query matches.
      */
-    search(rawQuery) {
+    search(rawQuery, {force = false} = {}) {
         if (this._destroyed)
             return;
-
-        this._clearDebounceSource();
-        this._clearFlushSource();
-        this._cancelAllInFlight();
 
         const raw = String(rawQuery ?? '');
         const parsed = parseSearchQuery(raw, {
             enablePrefixes: this._enableSearchPrefixes,
         });
+        const normalizedQuery = parsed.terms.join(' ');
+        const semanticKey = parsed.isEmpty
+            ? ''
+            : `${parsed.categoryKey}\0${parsed.isPrefixOnly ? '1' : '0'}\0${normalizedQuery}`;
+
+        if (!force && semanticKey === this._currentSemanticKey) {
+            if (!parsed.isEmpty)
+                this._currentRawQuery = raw;
+            return;
+        }
+
+        this._clearDebounceSource();
+        this._clearFlushSource();
+        this._cancelAllInFlight();
 
         if (parsed.isEmpty) {
             this._querySeq++;
             this._currentRawQuery = '';
             this._currentQuery = '';
-            this._currentTerms = [];
+            this._currentSemanticKey = '';
+            this._currentStatusMessage = '';
             this._lastCategoryKey = 'global';
             this._hasPublishedForCurrentQuery = false;
             this._lastPublishedSignature = null;
@@ -236,8 +250,9 @@ export class SearchController {
             this._providerStates.clear();
 
         this._currentRawQuery = raw;
-        this._currentQuery = parsed.query || parsed.prefix || '';
-        this._currentTerms = parsed.terms;
+        this._currentQuery = normalizedQuery || parsed.prefix || '';
+        this._currentSemanticKey = semanticKey;
+        this._currentStatusMessage = '';
         this._lastCategoryKey = parsed.categoryKey;
         this._hasPublishedForCurrentQuery = false;
         this._lastPublishedSignature = null;
@@ -305,6 +320,11 @@ export class SearchController {
 
         if (remoteProviders.length === 0)
             return;
+
+        // Remote-only queries must publish an initial pending snapshot immediately
+        // so previous results do not stay highlighted while waiting for debounce/D-Bus.
+        if (localProviders.length === 0)
+            this._publish({categoryChanged});
 
         if (this._remoteDebounceMs <= 0) {
             for (const provider of remoteProviders) {
@@ -520,7 +540,8 @@ export class SearchController {
         this._cancelAllInFlight();
         this._currentRawQuery = '';
         this._currentQuery = '';
-        this._currentTerms = [];
+        this._currentSemanticKey = '';
+        this._currentStatusMessage = '';
         this._lastCategoryKey = 'global';
         this._hasPublishedForCurrentQuery = false;
         this._lastPublishedSignature = null;

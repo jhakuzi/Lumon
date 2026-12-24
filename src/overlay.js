@@ -333,9 +333,11 @@ export class RunnerOverlay {
         this._presentation?.onCleared();
     }
 
-    onProvidersChanged(providers) {
+    onProvidersChanged(providers, meta = {}) {
         const ids = Array.isArray(providers) ? providers.map(p => p.id) : [];
-        this._presentation?.onProvidersChanged(ids);
+        this._presentation?.onProvidersChanged(ids, {
+            isRequerying: Boolean(meta?.needsRequery),
+        });
     }
 
     _applyPresentation(snapshot) {

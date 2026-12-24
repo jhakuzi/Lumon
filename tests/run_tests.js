@@ -310,13 +310,16 @@ async function main() {
         controller.search('ko');
         await delay(160);
 
-        assertEqual(events.length, 2, 'r1 and r2 must coalesce before slow r3 arrives');
-        assertEqual(events[0].items.map(i => i.providerId), ['settings', 'nautilus'],
+        assertEqual(events.length, 3, 'initial pending then coalesced r1/r2 then slow r3');
+        assertEqual(events[0].isNewQuery, true);
+        assertEqual(events[0].isPending, true);
+        assertEqual(events[0].items, []);
+        assertEqual(events[1].items.map(i => i.providerId), ['settings', 'nautilus'],
             'coalesced snapshot should contain both fast remote providers in order');
-        assertEqual(events[0].isPending, true, 'slow provider still pending');
-        assertEqual(events[1].items.map(i => i.providerId), ['settings', 'nautilus', 'clocks'],
+        assertEqual(events[1].isPending, true, 'slow provider still pending');
+        assertEqual(events[2].items.map(i => i.providerId), ['settings', 'nautilus', 'clocks'],
             'final snapshot should include all three providers in order');
-        assertEqual(events[1].isPending, false, 'all providers settled');
+        assertEqual(events[2].isPending, false, 'all providers settled');
         controller.destroy();
     });
 
@@ -519,20 +522,23 @@ async function main() {
         controller.search('');
         assertEqual(cleared, 1, 'clearing input should invoke onCleared immediately');
         await delay(50);
-        assertEqual(events.length, 0, 'cleared query must not publish late results');
+        assert(events.every(e => e.items.length === 0), 'cleared query must not publish late results');
 
         // Simulate close & reopen with a new query while previous request is in flight.
+        events.length = 0;
         controller.search('stale');
         controller.cancel();
         controller.search('fresh');
         await delay(60);
-        assertEqual(events.length, 1, 'only fresh query after reopen should publish');
-        assertEqual(events[0].query, 'fresh');
+        const freshResults = events.filter(e => !e.isPending);
+        assertEqual(freshResults.length, 1, 'only fresh query after reopen should settle with results');
+        assertEqual(freshResults[0].query, 'fresh');
 
+        events.length = 0;
         controller.search('afterDestroy');
         controller.destroy();
         await delay(60);
-        assertEqual(events.length, 1, 'destroyed controller must not publish');
+        assert(events.every(e => e.items.length === 0), 'destroyed controller must not publish late results');
     });
 
     await runTest('SearchController setProviders cancels removed provider and drops its results', async () => {
@@ -1053,16 +1059,18 @@ async function main() {
         controller.search('2+2');
         await delay(20);
         const firstSeq = controller.currentQuerySeq;
-        assertEqual(events[0].items[0].querySeq, firstSeq, 'published item must carry querySeq');
-        assertEqual(events[0].items[0].clipboardText, '4');
+        const firstSettled = events[events.length - 1];
+        assertEqual(firstSettled.items[0].querySeq, firstSeq, 'published item must carry querySeq');
+        assertEqual(firstSettled.items[0].clipboardText, '4');
 
         value = '500';
         controller.search('125*4');
         await delay(20);
         const secondSeq = controller.currentQuerySeq;
+        const secondSettled = events[events.length - 1];
         assert(secondSeq !== firstSeq, 'new query must advance querySeq');
-        assertEqual(events[1].items[0].querySeq, secondSeq, 'new item must carry new querySeq');
-        assertEqual(events[1].items[0].clipboardText, '500', 'updated clipboardText must not be suppressed');
+        assertEqual(secondSettled.items[0].querySeq, secondSeq, 'new item must carry new querySeq');
+        assertEqual(secondSettled.items[0].clipboardText, '500', 'updated clipboardText must not be suppressed');
         controller.destroy();
     });
 
@@ -3034,6 +3042,86 @@ async function main() {
         assertEqual(snaps[snaps.length - 1].isNewQuery, false);
 
         pc.destroy();
+    });
+
+    await runTest('SearchController publishes remote-only pending, preserves status on reorder, avoids requery flash, and skips whitespace no-ops (LUM-001, LUM-012, LUM-013, LUM-014)', async () => {
+        // LUM-001: Remote-only search publishes initial pending snapshot immediately.
+        const remoteEvents = [];
+        let remoteCalls = 0;
+        const slowFiles = {
+            id: 'org.gnome.Nautilus.desktop',
+            isRemote: true,
+            async search(terms) {
+                remoteCalls++;
+                await delay(30);
+                return {ids: ['f1'], items: [makeItem('org.gnome.Nautilus.desktop', 'f1', terms.join(' '))]};
+            },
+        };
+        const sc = new SearchController([slowFiles], {
+            onResults: p => remoteEvents.push(p),
+        }, {remoteDebounceMs: 25, remoteAggregateMs: 10, enableSearchPrefixes: true});
+
+        sc.search('/doc');
+        assertEqual(remoteEvents.length, 1, 'remote-only query must emit pending synchronously');
+        assertEqual(remoteEvents[0].isNewQuery, true);
+        assertEqual(remoteEvents[0].isPending, true);
+        assertEqual(remoteEvents[0].items, []);
+        assertEqual(remoteEvents[0].categoryChanged, true);
+
+        // LUM-014: Semantically identical whitespace edits do not cancel, bump querySeq, or re-dispatch.
+        const seqAfterDoc = sc.currentQuerySeq;
+        sc.search('/doc ');
+        sc.search('  /doc   ');
+        assertEqual(sc.currentQuerySeq, seqAfterDoc, 'trailing/leading whitespace must not advance querySeq');
+        assertEqual(remoteEvents.length, 1, 'whitespace no-op must not emit duplicate pending');
+        await delay(80);
+        assertEqual(remoteCalls, 1, 'whitespace no-op must not dispatch extra remote requests');
+        assertEqual(remoteEvents[remoteEvents.length - 1].isPending, false);
+        assertEqual(remoteEvents[remoteEvents.length - 1].items.length, 1);
+
+        // Internal multiple-space normalization also counts as semantically identical.
+        const callsBeforeSpaces = remoteCalls;
+        sc.search('/a  b');
+        const seqAB = sc.currentQuerySeq;
+        sc.search('/a b');
+        assertEqual(sc.currentQuerySeq, seqAB, 'internal space collapse must not advance querySeq');
+        await delay(80);
+        assertEqual(remoteCalls, callsBeforeSpaces + 1);
+
+        // Force requery on setEnableSearchPrefixes still executes even for same raw query.
+        sc.setEnableSearchPrefixes(false);
+        await delay(80);
+        assert(sc.currentQuerySeq > seqAB, 'toggling prefixes must force requery');
+
+        // LUM-012: Reordering providers while contextual status is active preserves status message.
+        const statusEvents = [];
+        const pA = {id: 'a', isRemote: true, async search() { return {ids: [], items: []}; }};
+        const pB = {id: 'b', isRemote: true, async search() { return {ids: [], items: []}; }};
+        const scStatus = new SearchController([pA, pB], {
+            onResults: p => statusEvents.push(p),
+        }, {enableSearchPrefixes: true});
+        scStatus.search('/');
+        assertEqual(statusEvents.length, 1);
+        assertEqual(statusEvents[0].statusMessage, 'File search is unavailable');
+        scStatus.setProviders([pB, pA], {needsRequery: false});
+        assertEqual(statusEvents.length, 1, 'reorder must not overwrite active status message with No results');
+
+        // LUM-013: Pruning sole active provider while a requery is pending does not flash no-results.
+        const pcSnaps = [];
+        const pc = new PresentationController({onPresent: s => pcSnaps.push(s)});
+        pc.onSearchUpdate({
+            query: 'x',
+            querySeq: 1,
+            items: [makeItem('removed', 'r1', 'Removed')],
+            isNewQuery: true,
+            isPending: false,
+        });
+        pc.onProvidersChanged(['remaining'], {isRequerying: true});
+        assertEqual(pcSnaps[pcSnaps.length - 1].mode, 'pending', 'must show pending instead of flashing no-results');
+
+        pc.destroy();
+        sc.destroy();
+        scStatus.destroy();
     });
 }
 
