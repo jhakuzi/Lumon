@@ -92,7 +92,7 @@
   - **Search Providers:** `Follow GNOME Search Settings` (`follow-gnome-search-settings`, default `true`) keeps Lumon synchronized with GNOME Settings, preserves saved custom choices when active, and links directly to `gnome-control-center search` when available. Disabling it reveals Lumon-only switches for `Applications` (`search-applications`), `System Actions` (`search-system-actions`), and dynamically discovered remote providers (`providerRow.js`, `providerDiscovery.js`) with native drag-and-drop and accessible Move Up / Move Down buttons (`disabled-providers`, `provider-order`). Lumon's custom rules are always subordinate to GNOME's privacy restrictions (`disable-external`, GNOME-disabled providers, and parental controls) and never modify `org.gnome.desktop.search-providers`.
   - **Results:** `Maximum Results per Provider` (`max-results-per-provider`, default `5`, range `1–20`) limits how many results each external provider contributes without truncating raw subsearch IDs. This is independent of `max-visible-results` (viewport height before scrolling).
   - **Search Prefixes:** Optional `Search Prefixes` toggle (`enable-search-prefixes`, default `false`) with a compact expandable reference. When enabled, leading `@` targets applications only (excluding system actions), `/` targets GNOME Files/Nautilus, `=` targets GNOME Calculator (preserving clipboard copy on activation), and `:` targets GNOME Settings. Prefix-only input shows a contextual hint; unavailable/disabled targeted providers show a clear message without leaking queries to unrelated providers. The visible text inside `St.Entry` is never modified.
-- **Preferences Menu (`aboutDialog.js`):** Header-bar menu exposing **About Lumon** (`Adw.AboutDialog` — omits license and copyright pending Phase 6, no personal email) and **Restore Default Settings…** (`Adw.AlertDialog` defaulting to Cancel, resetting only Lumon's 19 GSettings keys via a temporary cloned `Gio.Settings` instance so the shared preferences instance stays in immediate-apply mode). In `make dev`, resetting restores the production `<Super>f` binding inside the isolated keyfile; restart `make dev` to restore the `F8` dev override.
+- **Preferences Menu (`aboutDialog.js`):** Header-bar menu exposing **About Lumon** (`Adw.AboutDialog` — GPL-2.0-or-later, no personal email) and **Restore Default Settings…** (`Adw.AlertDialog` defaulting to Cancel, resetting only Lumon's 19 GSettings keys via a temporary cloned `Gio.Settings` instance so the shared preferences instance stays in immediate-apply mode). In `make dev`, resetting restores the production `<Super>f` binding inside the isolated keyfile; restart `make dev` to restore the `F8` dev override.
 
 ### Phase 5.0 — Runner Visual Refinement
 - **Concentric GNOME-native geometry (`stylesheet.css`):**
@@ -120,7 +120,7 @@
 - Providers with `AutoStart=false` or without an active D-Bus owner may return no results (matching GNOME Shell's own Activities Overview behavior).
 - On Wayland, GNOME Shell reloads updated extension code only after logging out and back in.
 - Multi-monitor hotplug, negative coordinates, and mixed-scale layouts are covered by deterministic unit tests; hardware multi-monitor testing requires physical displays (a single-monitor nested session cannot fully validate multi-monitor placement).
-- License and semantic release version metadata are pending for Phase 6 (omitted from the About dialog until finalized).
+- Lumon is licensed under GPL-2.0-or-later. See [LICENSE](LICENSE).
 
 ## Architecture
 
@@ -225,6 +225,9 @@ make logs
 
 ## Build, Test, Install, and Manage
 
+The Fedora RPM installs Lumon system-wide as a GNOME Shell extension. After installation, log out and back in if necessary, then enable it with `gnome-extensions enable lumon@jhakuzi`. The default shortcut is Super+F. Avoid installing a user-local ZIP alongside the RPM; a user-local copy can shadow RPM updates.
+
+
 ```bash
 # Validate metadata, schema, JS syntax, and run automated GJS tests
 make check
@@ -320,3 +323,7 @@ Manual Phase 3 verification checklist (after Wayland session reload):
 6. Toggle a provider in GNOME Settings → Search: Lumon updates immediately without duplicate providers or stale results.
 7. Move selection down with `Down` while remote results arrive: manual selection is preserved.
 8. Rapidly type, backspace, close mid-search, and reopen: no stale results, no flashing `"No results"`, no stuck grabs, and no GNOME Shell errors.
+
+## License
+
+Copyright (C) 2026 Nachten. Lumon is free software: you may redistribute and/or modify it under the terms of the GNU General Public License, version 2 or (at your option) any later version. See [LICENSE](LICENSE) for the full text.

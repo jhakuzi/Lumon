@@ -90,8 +90,7 @@ export function registerExtensionIcons(extensionDir = null) {
 
 /**
  * Presents Lumon's native Libadwaita About dialog.
- * Omits license and copyright fields until a license is chosen in Phase 6,
- * and intentionally excludes personal email addresses.
+ * Displays the selected GPL license and intentionally excludes personal email addresses.
  *
  * Strictly GTK4/GDK4/Libadwaita/Gio — never imports GNOME Shell runtime modules.
  */
@@ -110,6 +109,7 @@ export function presentAboutDialog({
         issue_url: 'https://github.com/jhakuzi/Lumon/issues',
         comments: buildAboutComments(_('A lightweight, native search launcher for GNOME.')),
         application_icon: iconName,
+        license_type: Gtk.License.GPL_2_0,
     };
 
     if (typeof metadata?.['version-name'] === 'string' && metadata['version-name'].trim())
