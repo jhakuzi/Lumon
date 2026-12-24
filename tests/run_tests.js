@@ -58,6 +58,11 @@ import {
     toggleDisabledProvider,
 } from '../src/search/providerConfig.js';
 import {PREFIX_LIST, parseSearchQuery} from '../src/search/queryParser.js';
+import {
+    ParentalControlsClient,
+    discoverRemoteProviders,
+    getCurrentUid,
+} from '../src/preferences/providerDiscovery.js';
 import {ExtensionLifecycle} from '../src/lifecycle.js';
 import {OverlayState} from '../src/overlayState.js';
 import {SearchController} from '../src/search/searchController.js';
@@ -2648,6 +2653,295 @@ async function main() {
         });
         assert(activated);
         assertEqual(actOrder, ['popModal', 'activate']);
+    });
+
+    await runTest('ParentalControlsClient handles UID, optional Malcontent, filtering, fail-closed errors, and cancellation (LUM-005)', async () => {
+        const currentUid = getCurrentUid();
+        assert(Number.isInteger(currentUid) && currentUid >= 0, 'getCurrentUid() must return valid non-negative guint32');
+
+        function makeManagerError(code) {
+            const err = new Error(`mock-error:${code}`);
+            err.code = code;
+            err.matches = (_domain, targetCode) => targetCode === code;
+            return err;
+        }
+
+        function makeMockMalcontent(fetchImpl) {
+            const listeners = new Map();
+            let nextId = 1;
+            const calls = [];
+            let disconnected = 0;
+
+            class MockManager {
+                constructor() {
+                    this.connected = true;
+                }
+
+                get_app_filter_async(uid, flags, cancellable) {
+                    calls.push({uid, flags, cancellable});
+                    return fetchImpl(uid, flags, cancellable);
+                }
+
+                connect(signal, cb) {
+                    const id = nextId++;
+                    listeners.set(id, {signal, cb});
+                    return id;
+                }
+
+                disconnect(id) {
+                    disconnected++;
+                    listeners.delete(id);
+                }
+            }
+
+            return {
+                Malcontent: {
+                    Manager: MockManager,
+                    ManagerError: {DISABLED: 4, PERMISSION_DENIED: 2},
+                    ManagerGetValueFlags: {NONE: 0},
+                },
+                calls,
+                emitChanged: uid => {
+                    for (const entry of [...listeners.values()]) {
+                        if (entry.signal === 'app-filter-changed')
+                            entry.cb(null, uid);
+                    }
+                },
+                get listenerCount() {
+                    return listeners.size;
+                },
+                get disconnected() {
+                    return disconnected;
+                },
+            };
+        }
+
+        // 1. Malcontent genuinely missing -> unavailable (permissive, zero warning spam).
+        const missingWarnings = [];
+        const missing = new ParentalControlsClient({
+            getUid: () => 1000,
+            importMalcontent: async () => {
+                const err = new Error('Typelib file for namespace Malcontent not found');
+                err.name = 'ImportError';
+                throw err;
+            },
+            onWarn: msg => missingWarnings.push(msg),
+        });
+        assertEqual(missing.status, 'pending');
+        assertEqual(missing.isAppAllowed({get_id: () => 'any.desktop'}), false, 'pending must fail closed');
+        await missing.start();
+        assertEqual(missing.status, 'unavailable');
+        assertEqual(missing.isAppAllowed({get_id: () => 'any.desktop'}), true);
+        assertEqual(missingWarnings.length, 0);
+        missing.destroy();
+
+        // 2. Parental controls globally disabled -> disabled (permissive, zero warning spam).
+        const disabledWarnings = [];
+        const disabledMock = makeMockMalcontent(async () => {
+            throw makeManagerError(4);
+        });
+        const disabled = new ParentalControlsClient({
+            getUid: () => 1000,
+            importMalcontent: async () => disabledMock.Malcontent,
+            getSystemBus: async () => ({}),
+            onWarn: msg => disabledWarnings.push(msg),
+        });
+        await disabled.start();
+        assertEqual(disabled.status, 'disabled');
+        assertEqual(disabled.isAppAllowed({get_id: () => 'any.desktop'}), true);
+        assertEqual(disabledMock.calls[0].uid, 1000, 'real UID must be passed (never -1)');
+        assertEqual(disabledWarnings.length, 0);
+        disabled.destroy();
+
+        // 3. Ready filter allows permitted apps, blocks restricted apps, fails closed on throw,
+        //    refreshes only on matching UID, and discards stale responses.
+        let allowRestricted = false;
+        let evalThrow = false;
+        const warnings = [];
+        const events = [];
+        const mock = makeMockMalcontent(async () => ({
+            is_appinfo_allowed: info => {
+                const id = info.get_id();
+                if (id === 'throw.desktop' && evalThrow)
+                    throw new Error('eval failure');
+                if (id === 'blocked.desktop')
+                    return allowRestricted;
+                return true;
+            },
+        }));
+        const client = new ParentalControlsClient({
+            getUid: () => 1000,
+            importMalcontent: async () => mock.Malcontent,
+            getSystemBus: async () => ({}),
+            onChanged: status => events.push(status),
+            onWarn: msg => warnings.push(msg),
+        });
+        await client.start();
+        assertEqual(client.status, 'ready');
+        assertEqual(mock.calls[0].uid, 1000);
+        assertEqual(client.isAppAllowed({get_id: () => 'allowed.desktop'}), true);
+        assertEqual(client.isAppAllowed({get_id: () => 'blocked.desktop'}), false);
+
+        evalThrow = true;
+        assertEqual(client.isAppAllowed({get_id: () => 'throw.desktop'}), false, 'per-app evaluation error must fail closed');
+        assertEqual(warnings.length, 1);
+
+        // Non-matching UID signal is ignored.
+        const callsBefore = mock.calls.length;
+        mock.emitChanged(2000);
+        assertEqual(mock.calls.length, callsBefore, 'unrelated UID must not trigger refresh');
+
+        // Matching UID signal refreshes filter cleanly.
+        allowRestricted = true;
+        mock.emitChanged(1000);
+        await delay(10);
+        assertEqual(mock.calls.length, callsBefore + 1);
+        assertEqual(client.isAppAllowed({get_id: () => 'blocked.desktop'}), true);
+
+        // Discover omits restricted providers entirely and respects pending/error states.
+        const tmpDir = GLib.dir_make_tmp('lumon-pc-test-XXXXXX');
+        try {
+            const writeIni = (name, desktopId, objectPath) => {
+                const path = GLib.build_filenamev([tmpDir, name]);
+                const body = `[Shell Search Provider]\nDesktopId=${desktopId}\nObjectPath=${objectPath}\n`;
+                GLib.file_set_contents(path, body);
+            };
+            writeIni('allowed.ini', 'allowed.desktop', '/org/example/Allowed');
+            writeIni('blocked.ini', 'blocked.desktop', '/org/example/Blocked');
+
+            const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
+            const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
+                schemaDir,
+                Gio.SettingsSchemaSource.get_default(),
+                false,
+            );
+            const schema = schemaSource.lookup('org.gnome.shell.extensions.lumon', false);
+            const settings = Gio.Settings.new_full(schema, Gio.memory_settings_backend_new(), null);
+            settings.set_boolean('follow-gnome-search-settings', false);
+            settings.set_strv('disabled-providers', ['allowed.desktop']);
+
+            const lookupAppInfo = desktopId => ({
+                get_id: () => desktopId,
+                get_name: () => desktopId === 'blocked.desktop' ? 'Secret App' : 'Allowed App',
+                get_icon: () => null,
+                should_show: () => true,
+            });
+
+            // Pending client exposes nothing.
+            const pendingClient = new ParentalControlsClient({
+                getUid: () => 1000,
+                importMalcontent: () => new Promise(() => {}),
+            });
+            const pendingPlan = discoverRemoteProviders(settings, {
+                parentalControls: pendingClient,
+                providerDirs: [tmpDir],
+                lookupAppInfo,
+            });
+            assertEqual(pendingPlan.status, 'pending');
+            assertEqual(pendingPlan.all, [], 'pending status must never expose provider metadata');
+            pendingClient.destroy();
+
+            // Error client exposes nothing.
+            const errWarnings = [];
+            const errMock = makeMockMalcontent(async () => {
+                throw makeManagerError(2);
+            });
+            const errClient = new ParentalControlsClient({
+                getUid: () => 1000,
+                importMalcontent: async () => errMock.Malcontent,
+                getSystemBus: async () => ({}),
+                onWarn: msg => errWarnings.push(msg),
+            });
+            await errClient.start();
+            assertEqual(errClient.status, 'error');
+            assertEqual(errWarnings.length, 1);
+            const errPlan = discoverRemoteProviders(settings, {
+                parentalControls: errClient,
+                providerDirs: [tmpDir],
+                lookupAppInfo,
+            });
+            assertEqual(errPlan.all, [], 'error status must never expose provider metadata');
+            errClient.destroy();
+
+            // Ready client filters blocked.desktop out completely while preserving disabled-providers.
+            allowRestricted = false;
+            const filteredPlan = discoverRemoteProviders(settings, {
+                parentalControls: client,
+                providerDirs: [tmpDir],
+                lookupAppInfo,
+            });
+            assertEqual(filteredPlan.status, 'ready');
+            assertEqual(filteredPlan.all.map(p => p.id), ['allowed.desktop'], 'restricted provider must be omitted');
+            assertEqual(settings.get_strv('disabled-providers'), ['allowed.desktop'], 'disabled-providers preserved');
+        } finally {
+            for (const f of ['allowed.ini', 'blocked.ini']) {
+                const p = GLib.build_filenamev([tmpDir, f]);
+                try {
+                    Gio.File.new_for_path(p).delete(null);
+                } catch {
+                    // Ignore cleanup error.
+                }
+            }
+            try {
+                Gio.File.new_for_path(tmpDir).delete(null);
+            } catch {
+                // Ignore cleanup error.
+            }
+        }
+
+        // Destroy cancels in-flight async request and disconnects app-filter-changed.
+        let resolveLate = null;
+        let lateCancelled = false;
+        let lateNotified = false;
+        const lateMock = makeMockMalcontent((_uid, _flags, cancellable) => {
+            cancellable.connect(() => {
+                lateCancelled = true;
+            });
+            return new Promise(resolve => {
+                resolveLate = resolve;
+            });
+        });
+        const lateClient = new ParentalControlsClient({
+            getUid: () => 1000,
+            importMalcontent: async () => lateMock.Malcontent,
+            getSystemBus: async () => ({}),
+            onChanged: () => {
+                lateNotified = true;
+            },
+        });
+        const startPromise = lateClient.start();
+        await delay(5);
+        lateClient.destroy();
+        assert(lateCancelled, 'destroy() must cancel in-flight parental control request');
+        assertEqual(lateMock.listenerCount, 0, 'destroy() must disconnect app-filter-changed');
+        resolveLate?.({is_appinfo_allowed: () => true});
+        await startPromise;
+        assertEqual(lateNotified, false, 'late response after destroy() must be ignored');
+
+        // Stale async response discarded when a newer refresh supersedes it.
+        const resolvers = [];
+        const raceMock = makeMockMalcontent(() => new Promise(resolve => {
+            resolvers.push(resolve);
+        }));
+        const raceClient = new ParentalControlsClient({
+            getUid: () => 1000,
+            importMalcontent: async () => raceMock.Malcontent,
+            getSystemBus: async () => ({}),
+        });
+        const p1 = raceClient.start();
+        await delay(5);
+        const p2 = raceClient.refresh();
+        await delay(5);
+        // Resolve newer refresh first (blocks app), then stale request (allows app).
+        resolvers[1]({is_appinfo_allowed: () => false});
+        await p2;
+        resolvers[0]({is_appinfo_allowed: () => true});
+        await p1;
+        assertEqual(raceClient.isAppAllowed({get_id: () => 'x.desktop'}), false, 'stale response must not overwrite newer filter');
+        raceClient.destroy();
+
+        client.destroy();
+        assertEqual(mock.listenerCount, 0, 'client destroy disconnects listener');
     });
 }
 

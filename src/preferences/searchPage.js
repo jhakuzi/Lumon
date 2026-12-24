@@ -11,7 +11,11 @@ import {
     toggleDisabledProvider,
 } from '../search/providerConfig.js';
 import {PREFIX_LIST} from '../search/queryParser.js';
-import {discoverRemoteProviders, watchProviderSources} from './providerDiscovery.js';
+import {
+    ParentalControlsClient,
+    discoverRemoteProviders,
+    watchProviderSources,
+} from './providerDiscovery.js';
 import {createProviderRow} from './providerRow.js';
 
 function bindIntSpinRow(settings, key, row, signalCleanups) {
@@ -64,8 +68,16 @@ export function createSearchPage({settings, window, gettext: _}) {
     const signalCleanups = [];
     let providerRows = [];
     let providerCleanups = [];
-    let currentPlan = {all: [], activeIds: []};
+    let currentPlan = {all: [], activeIds: [], status: 'pending'};
     let pendingFocusProviderId = null;
+    let destroyed = false;
+
+    const parentalControls = new ParentalControlsClient({
+        onChanged: () => {
+            if (!destroyed)
+                rebuildProviders();
+        },
+    });
 
     const page = new Adw.PreferencesPage({
         title: _('Search'),
@@ -182,8 +194,31 @@ export function createSearchPage({settings, window, gettext: _}) {
             return;
         }
 
-        currentPlan = discoverRemoteProviders(settings);
+        currentPlan = discoverRemoteProviders(settings, {parentalControls});
         const list = currentPlan.all;
+
+        if (currentPlan.status === 'pending') {
+            const loadingRow = new Adw.ActionRow({
+                title: _('Loading search providers…'),
+                sensitive: false,
+            });
+            externalGroup.add(loadingRow);
+            providerRows.push(loadingRow);
+            pendingFocusProviderId = null;
+            return;
+        }
+
+        if (currentPlan.status === 'error') {
+            const unavailableRow = new Adw.ActionRow({
+                title: _('External search providers unavailable'),
+                subtitle: _('Could not verify parental control restrictions'),
+                sensitive: false,
+            });
+            externalGroup.add(unavailableRow);
+            providerRows.push(unavailableRow);
+            pendingFocusProviderId = null;
+            return;
+        }
 
         if (list.length === 0) {
             const emptyRow = new Adw.ActionRow({
@@ -275,8 +310,13 @@ export function createSearchPage({settings, window, gettext: _}) {
     }
 
     const stopWatching = watchProviderSources(rebuildProviders);
+    signalCleanups.push(() => {
+        destroyed = true;
+        parentalControls.destroy();
+    });
     signalCleanups.push(stopWatching);
     rebuildProviders();
+    parentalControls.start();
 
     // 4. Results group
     const resultsGroup = new Adw.PreferencesGroup({
