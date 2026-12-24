@@ -41,7 +41,10 @@ export class KeybindingManager {
         if (!this._registered)
             return;
 
-        Main.wm.removeKeybinding(SHORTCUT_KEY);
-        this._registered = false;
+        try {
+            Main.wm.removeKeybinding(SHORTCUT_KEY);
+        } finally {
+            this._registered = false;
+        }
     }
 }

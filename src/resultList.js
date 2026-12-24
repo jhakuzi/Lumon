@@ -79,79 +79,90 @@ export class ResultList {
         this._scrollLeaveId = 0;
         this._interfaceSettings = null;
         this._overlayScrollingChangedId = 0;
+        this._scrollEventId = 0;
+        this.actor = null;
+        this._scrollView = null;
+        this._listBox = null;
+        this._statusLabel = null;
+        this._scrollbarController = null;
 
-        this.actor = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL,
-            style_class: this._expandDirection === 'up'
-                ? 'lumon-results-container lumon-results-container-up'
-                : 'lumon-results-container',
-            clip_to_allocation: true,
-            height: 0,
-            visible: false,
-            x_expand: true,
-        });
+        try {
+            this.actor = new St.BoxLayout({
+                orientation: Clutter.Orientation.VERTICAL,
+                style_class: this._expandDirection === 'up'
+                    ? 'lumon-results-container lumon-results-container-up'
+                    : 'lumon-results-container',
+                clip_to_allocation: true,
+                height: 0,
+                visible: false,
+                x_expand: true,
+            });
 
-        this._scrollView = new St.ScrollView({
-            style_class: 'lumon-results-scroll',
-            hscrollbar_policy: St.PolicyType.NEVER,
-            vscrollbar_policy: St.PolicyType.AUTOMATIC,
-            overlay_scrollbars: true,
-            enable_mouse_scrolling: true,
-            x_expand: true,
-        });
+            this._scrollView = new St.ScrollView({
+                style_class: 'lumon-results-scroll',
+                hscrollbar_policy: St.PolicyType.NEVER,
+                vscrollbar_policy: St.PolicyType.AUTOMATIC,
+                overlay_scrollbars: true,
+                enable_mouse_scrolling: true,
+                x_expand: true,
+            });
 
-        this._listBox = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL,
-            style_class: 'list-search-results lumon-results-list',
-            x_expand: true,
-        });
+            this._listBox = new St.BoxLayout({
+                orientation: Clutter.Orientation.VERTICAL,
+                style_class: 'list-search-results lumon-results-list',
+                x_expand: true,
+            });
 
-        this._scrollView.set_child(this._listBox);
+            this._scrollView.set_child(this._listBox);
 
-        this._scrollEventId = this._scrollView.connect('scroll-event', () => {
-            this._pinScrollToDefault = false;
-            this._pendingKeepSelectionVisible = false;
-            this._cancelScrollTransition();
-            this._scrollbarController?.onUserScroll();
-            return Clutter.EVENT_PROPAGATE;
-        });
+            this._scrollEventId = this._scrollView.connect('scroll-event', () => {
+                this._pinScrollToDefault = false;
+                this._pendingKeepSelectionVisible = false;
+                this._cancelScrollTransition();
+                this._scrollbarController?.onUserScroll();
+                return Clutter.EVENT_PROPAGATE;
+            });
 
-        const vadjustment = this._scrollView.vadjustment;
-        if (vadjustment) {
-            const onAdjustBoundsChanged = () => {
-                if (this._expandDirection !== 'up')
-                    return;
+            const vadjustment = this._scrollView.vadjustment;
+            if (vadjustment) {
+                const onAdjustBoundsChanged = () => {
+                    if (this._expandDirection !== 'up')
+                        return;
 
-                if (this._pinScrollToDefault) {
-                    const target = computeDefaultScrollValue({
-                        expandDirection: 'up',
-                        upper: vadjustment.upper,
-                        pageSize: vadjustment.page_size,
-                    });
-                    if (Math.abs(vadjustment.get_value() - target) > 0.5) {
-                        this._cancelScrollTransition();
-                        vadjustment.set_value(target);
+                    if (this._pinScrollToDefault) {
+                        const target = computeDefaultScrollValue({
+                            expandDirection: 'up',
+                            upper: vadjustment.upper,
+                            pageSize: vadjustment.page_size,
+                        });
+                        if (Math.abs(vadjustment.get_value() - target) > 0.5) {
+                            this._cancelScrollTransition();
+                            vadjustment.set_value(target);
+                        }
+                    } else if (this._pendingKeepSelectionVisible && this._manualSelection) {
+                        this._pendingKeepSelectionVisible = false;
+                        this._ensureSelectedVisible({revealScrollbar: false});
                     }
-                } else if (this._pendingKeepSelectionVisible && this._manualSelection) {
-                    this._pendingKeepSelectionVisible = false;
-                    this._ensureSelectedVisible({revealScrollbar: false});
-                }
-            };
-            this._vadjUpperChangedId = vadjustment.connect('notify::upper', onAdjustBoundsChanged);
-            this._vadjPageSizeChangedId = vadjustment.connect('notify::page-size', onAdjustBoundsChanged);
+                };
+                this._vadjUpperChangedId = vadjustment.connect('notify::upper', onAdjustBoundsChanged);
+                this._vadjPageSizeChangedId = vadjustment.connect('notify::page-size', onAdjustBoundsChanged);
+            }
+
+            this._initScrollbarController();
+
+            this._statusLabel = new St.Label({
+                text: 'No results',
+                style_class: 'search-statustext lumon-empty-label',
+                visible: false,
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+
+            this.actor.add_child(this._scrollView);
+            this.actor.add_child(this._statusLabel);
+        } catch (e) {
+            this.destroy();
+            throw e;
         }
-
-        this._initScrollbarController();
-
-        this._statusLabel = new St.Label({
-            text: 'No results',
-            style_class: 'search-statustext lumon-empty-label',
-            visible: false,
-            x_align: Clutter.ActorAlign.CENTER,
-        });
-
-        this.actor.add_child(this._scrollView);
-        this.actor.add_child(this._statusLabel);
     }
 
     _initScrollbarController() {
@@ -1122,69 +1133,79 @@ export class ResultList {
     }
 
     destroy() {
-        if (this._overlayScrollingChangedId && this._interfaceSettings) {
-            this._interfaceSettings.disconnect(this._overlayScrollingChangedId);
-            this._overlayScrollingChangedId = 0;
-        }
+        const safe = (label, fn) => {
+            try {
+                fn();
+            } catch (e) {
+                console.warn(`[Lumon] Failed to clean up result list ${label}: ${e}`);
+            }
+        };
+
+        const overlayScrollingChangedId = this._overlayScrollingChangedId;
+        this._overlayScrollingChangedId = 0;
+        const interfaceSettings = this._interfaceSettings;
         this._interfaceSettings = null;
+        if (overlayScrollingChangedId && interfaceSettings)
+            safe('interface settings listener', () => interfaceSettings.disconnect(overlayScrollingChangedId));
 
-        if (this._vscrollDragStartId && this._vscroll) {
-            this._vscroll.disconnect(this._vscrollDragStartId);
-            this._vscrollDragStartId = 0;
+        const vscrollDragStartId = this._vscrollDragStartId;
+        this._vscrollDragStartId = 0;
+        const vscrollDragStopId = this._vscrollDragStopId;
+        this._vscrollDragStopId = 0;
+        const vscroll = this._vscroll;
+        this._vscroll = null;
+        if (vscroll) {
+            if (vscrollDragStartId)
+                safe('scrollbar drag-start', () => vscroll.disconnect(vscrollDragStartId));
+            if (vscrollDragStopId)
+                safe('scrollbar drag-stop', () => vscroll.disconnect(vscrollDragStopId));
+            safe('scrollbar transition', () => vscroll.remove_transition('opacity'));
         }
 
-        if (this._vscrollDragStopId && this._vscroll) {
-            this._vscroll.disconnect(this._vscrollDragStopId);
-            this._vscrollDragStopId = 0;
-        }
+        const scrollView = this._scrollView;
+        const vscrollNotifyVisibleId = this._vscrollNotifyVisibleId;
+        this._vscrollNotifyVisibleId = 0;
+        if (vscrollNotifyVisibleId && scrollView)
+            safe('vscrollbar-visible listener', () => scrollView.disconnect(vscrollNotifyVisibleId));
 
-        if (this._vscroll) {
-            this._vscroll.remove_transition('opacity');
-            this._vscroll = null;
-        }
+        const scrollMotionId = this._scrollMotionId;
+        this._scrollMotionId = 0;
+        if (scrollMotionId && scrollView)
+            safe('scroll motion listener', () => scrollView.disconnect(scrollMotionId));
 
-        if (this._vscrollNotifyVisibleId && this._scrollView) {
-            this._scrollView.disconnect(this._vscrollNotifyVisibleId);
-            this._vscrollNotifyVisibleId = 0;
-        }
+        const scrollLeaveId = this._scrollLeaveId;
+        this._scrollLeaveId = 0;
+        if (scrollLeaveId && scrollView)
+            safe('scroll leave listener', () => scrollView.disconnect(scrollLeaveId));
 
-        if (this._scrollMotionId && this._scrollView) {
-            this._scrollView.disconnect(this._scrollMotionId);
-            this._scrollMotionId = 0;
-        }
+        const vadjUpperChangedId = this._vadjUpperChangedId;
+        this._vadjUpperChangedId = 0;
+        if (vadjUpperChangedId && scrollView?.vadjustment)
+            safe('vadjustment upper listener', () => scrollView.vadjustment.disconnect(vadjUpperChangedId));
 
-        if (this._scrollLeaveId && this._scrollView) {
-            this._scrollView.disconnect(this._scrollLeaveId);
-            this._scrollLeaveId = 0;
-        }
+        const vadjPageSizeChangedId = this._vadjPageSizeChangedId;
+        this._vadjPageSizeChangedId = 0;
+        if (vadjPageSizeChangedId && scrollView?.vadjustment)
+            safe('vadjustment page-size listener', () => scrollView.vadjustment.disconnect(vadjPageSizeChangedId));
 
-        if (this._vadjUpperChangedId && this._scrollView?.vadjustment) {
-            this._scrollView.vadjustment.disconnect(this._vadjUpperChangedId);
-            this._vadjUpperChangedId = 0;
-        }
+        const scrollEventId = this._scrollEventId;
+        this._scrollEventId = 0;
+        if (scrollEventId && scrollView)
+            safe('scroll-event listener', () => scrollView.disconnect(scrollEventId));
 
-        if (this._vadjPageSizeChangedId && this._scrollView?.vadjustment) {
-            this._scrollView.vadjustment.disconnect(this._vadjPageSizeChangedId);
-            this._vadjPageSizeChangedId = 0;
-        }
+        const scrollbarController = this._scrollbarController;
+        this._scrollbarController = null;
+        if (scrollbarController)
+            safe('scrollbar controller', () => scrollbarController.destroy());
 
-        if (this._scrollEventId && this._scrollView) {
-            this._scrollView.disconnect(this._scrollEventId);
-            this._scrollEventId = 0;
-        }
+        safe('scroll transition', () => this._cancelScrollTransition());
+        safe('clear', () => this.clear({animate: false}));
 
-        if (this._scrollbarController) {
-            this._scrollbarController.destroy();
-            this._scrollbarController = null;
-        }
-
-        this._cancelScrollTransition();
-        this.clear({animate: false});
-
-        if (this.actor) {
-            this.actor.remove_all_transitions();
-            this.actor.destroy();
-            this.actor = null;
+        const actor = this.actor;
+        this.actor = null;
+        if (actor) {
+            safe('actor transition', () => actor.remove_all_transitions());
+            safe('actor destroy', () => actor.destroy());
         }
 
         this._scrollView = null;

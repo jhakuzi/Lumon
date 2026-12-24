@@ -28,35 +28,44 @@ export class Positioner {
     constructor(settings, onLayoutChanged) {
         this._settings = settings;
         this._onLayoutChanged = onLayoutChanged;
-        this._themeContext = St.ThemeContext.get_for_stage(global.stage);
+        this._themeContext = null;
         this._settingSignalIds = [];
+        this._monitorsChangedId = 0;
+        this._scaleFactorChangedId = 0;
         this._lockedMonitor = null;
         this._notifyIdleId = 0;
 
-        this._monitorsChangedId = Main.layoutManager.connect(
-            'monitors-changed',
-            () => this._scheduleLayoutChanged(),
-        );
+        try {
+            this._themeContext = St.ThemeContext.get_for_stage(global.stage);
 
-        this._scaleFactorChangedId = this._themeContext.connect(
-            'notify::scale-factor',
-            () => this._scheduleLayoutChanged(),
-        );
-
-        for (const key of LAYOUT_SETTING_KEYS) {
-            const id = this._settings.connect(
-                `changed::${key}`,
-                () => {
-                    if ((key === 'monitor-mode' ||
-                        key === 'monitor-connector' ||
-                        key === 'monitor-index') &&
-                        this._settings.get_string('monitor-mode') !== 'current') {
-                        this._lockedMonitor = null;
-                    }
-                    this._scheduleLayoutChanged();
-                },
+            this._monitorsChangedId = Main.layoutManager.connect(
+                'monitors-changed',
+                () => this._scheduleLayoutChanged(),
             );
-            this._settingSignalIds.push(id);
+
+            this._scaleFactorChangedId = this._themeContext.connect(
+                'notify::scale-factor',
+                () => this._scheduleLayoutChanged(),
+            );
+
+            for (const key of LAYOUT_SETTING_KEYS) {
+                const id = this._settings.connect(
+                    `changed::${key}`,
+                    () => {
+                        if ((key === 'monitor-mode' ||
+                            key === 'monitor-connector' ||
+                            key === 'monitor-index') &&
+                            this._settings.get_string('monitor-mode') !== 'current') {
+                            this._lockedMonitor = null;
+                        }
+                        this._scheduleLayoutChanged();
+                    },
+                );
+                this._settingSignalIds.push(id);
+            }
+        } catch (e) {
+            this.destroy();
+            throw e;
         }
     }
 
@@ -221,26 +230,50 @@ export class Positioner {
     }
 
     destroy() {
-        if (this._notifyIdleId) {
-            GLib.source_remove(this._notifyIdleId);
-            this._notifyIdleId = 0;
+        const notifyIdleId = this._notifyIdleId;
+        this._notifyIdleId = 0;
+        if (notifyIdleId) {
+            try {
+                GLib.source_remove(notifyIdleId);
+            } catch (e) {
+                console.warn(`[Lumon] Failed to remove positioner idle source: ${e}`);
+            }
         }
 
-        if (this._monitorsChangedId) {
-            Main.layoutManager.disconnect(this._monitorsChangedId);
-            this._monitorsChangedId = 0;
+        const monitorsChangedId = this._monitorsChangedId;
+        this._monitorsChangedId = 0;
+        if (monitorsChangedId) {
+            try {
+                Main.layoutManager.disconnect(monitorsChangedId);
+            } catch (e) {
+                console.warn(`[Lumon] Failed to disconnect monitors-changed: ${e}`);
+            }
         }
 
-        if (this._scaleFactorChangedId && this._themeContext) {
-            this._themeContext.disconnect(this._scaleFactorChangedId);
-            this._scaleFactorChangedId = 0;
+        const scaleFactorChangedId = this._scaleFactorChangedId;
+        this._scaleFactorChangedId = 0;
+        const themeContext = this._themeContext;
+        if (scaleFactorChangedId && themeContext) {
+            try {
+                themeContext.disconnect(scaleFactorChangedId);
+            } catch (e) {
+                console.warn(`[Lumon] Failed to disconnect scale-factor listener: ${e}`);
+            }
         }
 
-        if (this._settings) {
-            for (const id of this._settingSignalIds)
-                this._settings.disconnect(id);
-        }
+        const settingSignalIds = this._settingSignalIds;
         this._settingSignalIds = [];
+        const settings = this._settings;
+        if (settings) {
+            for (const id of settingSignalIds) {
+                try {
+                    settings.disconnect(id);
+                } catch (e) {
+                    console.warn(`[Lumon] Failed to disconnect positioner setting signal: ${e}`);
+                }
+            }
+        }
+
         this._lockedMonitor = null;
         this._themeContext = null;
         this._settings = null;

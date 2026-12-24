@@ -34,135 +34,153 @@ export class RunnerOverlay {
         this._openSeq = 0;
         this._activating = false;
         this._settingSignalIds = [];
+        this._backdrop = null;
+        this._anchorBox = null;
+        this._container = null;
+        this._entry = null;
+        this._resultList = null;
+        this._presentation = null;
+        this._capturedEventId = 0;
+        this._backdropKeyPressId = 0;
+        this._entryKeyPressId = 0;
+        this._entryActivateId = 0;
+        this._entryTextChangedId = 0;
+        this._stageSizeChangedId = 0;
+        this._closeOnOutsideClick = true;
 
-        const initialMaxVisible = this._settings
-            ? this._settings.get_int('max-visible-results')
-            : 5;
-        const initialShowDescriptions = this._settings
-            ? this._settings.get_boolean('show-result-descriptions')
-            : true;
-        this._closeOnOutsideClick = this._settings
-            ? this._settings.get_boolean('close-on-outside-click')
-            : true;
+        try {
+            const initialMaxVisible = this._settings
+                ? this._settings.get_int('max-visible-results')
+                : 5;
+            const initialShowDescriptions = this._settings
+                ? this._settings.get_boolean('show-result-descriptions')
+                : true;
+            this._closeOnOutsideClick = this._settings
+                ? this._settings.get_boolean('close-on-outside-click')
+                : true;
 
-        this._backdrop = new St.Widget({
-            style_class: 'lumon-backdrop',
-            reactive: true,
-            visible: false,
-            x: 0,
-            y: 0,
-        });
+            this._backdrop = new St.Widget({
+                style_class: 'lumon-backdrop',
+                reactive: true,
+                visible: false,
+                x: 0,
+                y: 0,
+            });
 
-        // St.Bin uses Clutter.BinLayout, which aligns its *child* (_container)
-        // using the child's x_expand/y_expand/x_align/y_align properties.
-        // Leave clip_to_allocation off on both _anchorBox and _container so the
-        // container's rounded box-shadow is never clipped.
-        this._anchorBox = new St.Bin({
-            reactive: false,
-        });
+            // St.Bin uses Clutter.BinLayout, which aligns its *child* (_container)
+            // using the child's x_expand/y_expand/x_align/y_align properties.
+            // Leave clip_to_allocation off on both _anchorBox and _container so the
+            // container's rounded box-shadow is never clipped.
+            this._anchorBox = new St.Bin({
+                reactive: false,
+            });
 
-        this._container = new St.BoxLayout({
-            style_class: 'search-section-content lumon-container',
-            orientation: Clutter.Orientation.VERTICAL,
-            reactive: true,
-            x_expand: true,
-            y_expand: true,
-            x_align: Clutter.ActorAlign.FILL,
-            y_align: Clutter.ActorAlign.START,
-        });
+            this._container = new St.BoxLayout({
+                style_class: 'search-section-content lumon-container',
+                orientation: Clutter.Orientation.VERTICAL,
+                reactive: true,
+                x_expand: true,
+                y_expand: true,
+                x_align: Clutter.ActorAlign.FILL,
+                y_align: Clutter.ActorAlign.START,
+            });
 
-        this._entry = new St.Entry({
-            style_class: 'search-entry lumon-search-entry',
-            hint_text: 'Search…',
-            can_focus: true,
-            track_hover: true,
-            x_expand: true,
-            primary_icon: new St.Icon({
-                icon_name: 'edit-find-symbolic',
-                style_class: 'search-entry-icon',
-            }),
-        });
-
-        this._resultList = new ResultList({
-            onActivate: item => this._activateResult(item),
-            maxVisibleResults: initialMaxVisible,
-            showDescriptions: initialShowDescriptions,
-        });
-
-        this._presentation = new PresentationController({
-            maxVisibleRows: initialMaxVisible,
-            onPresent: snapshot => this._applyPresentation(snapshot),
-        });
-
-        if (this._settings) {
-            this._settingSignalIds.push(
-                this._settings.connect('changed::max-visible-results', () => {
-                    const value = this._settings.get_int('max-visible-results');
-                    this._presentation?.setMaxVisibleRows(value);
-                    this._resultList?.setMaxVisibleResults(value);
-                    if (this._isOpen) {
-                        this._updateResultListHeight({animate: false});
-                        this._resultList?.ensureSelectedVisibleWithoutReveal();
-                    }
+            this._entry = new St.Entry({
+                style_class: 'search-entry lumon-search-entry',
+                hint_text: 'Search…',
+                can_focus: true,
+                track_hover: true,
+                x_expand: true,
+                primary_icon: new St.Icon({
+                    icon_name: 'edit-find-symbolic',
+                    style_class: 'search-entry-icon',
                 }),
-                this._settings.connect('changed::show-result-descriptions', () => {
-                    const value = this._settings.get_boolean('show-result-descriptions');
-                    this._resultList?.setShowDescriptions(value);
-                    if (this._isOpen) {
-                        this._updateResultListHeight({animate: false});
-                        this._resultList?.ensureSelectedVisibleWithoutReveal();
-                    }
-                }),
-                this._settings.connect('changed::close-on-outside-click', () => {
-                    this._closeOnOutsideClick =
-                        this._settings.get_boolean('close-on-outside-click');
-                }),
+            });
+
+            this._resultList = new ResultList({
+                onActivate: item => this._activateResult(item),
+                maxVisibleResults: initialMaxVisible,
+                showDescriptions: initialShowDescriptions,
+            });
+
+            this._presentation = new PresentationController({
+                maxVisibleRows: initialMaxVisible,
+                onPresent: snapshot => this._applyPresentation(snapshot),
+            });
+
+            if (this._settings) {
+                this._settingSignalIds.push(
+                    this._settings.connect('changed::max-visible-results', () => {
+                        const value = this._settings.get_int('max-visible-results');
+                        this._presentation?.setMaxVisibleRows(value);
+                        this._resultList?.setMaxVisibleResults(value);
+                        if (this._isOpen) {
+                            this._updateResultListHeight({animate: false});
+                            this._resultList?.ensureSelectedVisibleWithoutReveal();
+                        }
+                    }),
+                    this._settings.connect('changed::show-result-descriptions', () => {
+                        const value = this._settings.get_boolean('show-result-descriptions');
+                        this._resultList?.setShowDescriptions(value);
+                        if (this._isOpen) {
+                            this._updateResultListHeight({animate: false});
+                            this._resultList?.ensureSelectedVisibleWithoutReveal();
+                        }
+                    }),
+                    this._settings.connect('changed::close-on-outside-click', () => {
+                        this._closeOnOutsideClick =
+                            this._settings.get_boolean('close-on-outside-click');
+                    }),
+                );
+            }
+
+            this._container.add_child(this._entry);
+            this._container.add_child(this._resultList.actor);
+            this._anchorBox.set_child(this._container);
+            this._backdrop.add_child(this._anchorBox);
+            Main.uiGroup.add_child(this._backdrop);
+
+            this._capturedEventId = this._backdrop.connect(
+                'captured-event',
+                (_actor, event) => this._onCapturedEvent(event),
             );
+
+            this._backdropKeyPressId = this._backdrop.connect(
+                'key-press-event',
+                (_actor, event) => this._onKeyPressEvent(event),
+            );
+
+            this._entryKeyPressId = this._entry.clutter_text.connect(
+                'key-press-event',
+                (_actor, event) => this._onKeyPressEvent(event),
+            );
+
+            // St.Entry's internal Clutter.Text handles Return/KP_Enter/ISO_Enter
+            // via Clutter.KeyController before key-press-event handlers run,
+            // emitting 'activate' and stopping propagation. Connect natively here
+            // (matching GNOME Shell's own searchController.js) so Enter activation
+            // works reliably while preserving IME composition and text editing.
+            this._entryActivateId = this._entry.clutter_text.connect(
+                'activate',
+                () => this._activateSelectedResult(),
+            );
+
+            this._entryTextChangedId = this._entry.clutter_text.connect(
+                'text-changed',
+                () => {
+                    if (this._isOpen)
+                        this._searchController?.search(this._entry.get_text());
+                },
+            );
+
+            this._stageSizeChangedId = global.stage.connect(
+                'notify::size',
+                () => this.reposition(),
+            );
+        } catch (e) {
+            this.destroy();
+            throw e;
         }
-
-        this._container.add_child(this._entry);
-        this._container.add_child(this._resultList.actor);
-        this._anchorBox.set_child(this._container);
-        this._backdrop.add_child(this._anchorBox);
-        Main.uiGroup.add_child(this._backdrop);
-
-        this._capturedEventId = this._backdrop.connect(
-            'captured-event',
-            (_actor, event) => this._onCapturedEvent(event),
-        );
-
-        this._backdropKeyPressId = this._backdrop.connect(
-            'key-press-event',
-            (_actor, event) => this._onKeyPressEvent(event),
-        );
-
-        this._entryKeyPressId = this._entry.clutter_text.connect(
-            'key-press-event',
-            (_actor, event) => this._onKeyPressEvent(event),
-        );
-
-        // St.Entry's internal Clutter.Text handles Return/KP_Enter/ISO_Enter
-        // via Clutter.KeyController before key-press-event handlers run,
-        // emitting 'activate' and stopping propagation. Connect natively here
-        // (matching GNOME Shell's own searchController.js) so Enter activation
-        // works reliably while preserving IME composition and text editing.
-        this._entryActivateId = this._entry.clutter_text.connect(
-            'activate',
-            () => this._activateSelectedResult(),
-        );
-
-        this._entryTextChangedId = this._entry.clutter_text.connect(
-            'text-changed',
-            () => {
-                if (this._isOpen)
-                    this._searchController?.search(this._entry.get_text());
-            },
-        );
-
-        this._stageSizeChangedId = global.stage.connect(
-            'notify::size',
-            () => this.reposition(),
-        );
     }
 
     get isOpen() {
@@ -641,64 +659,76 @@ export class RunnerOverlay {
     }
 
     destroy() {
-        this.close(true);
-        this._releaseGrab();
+        const safe = (label, fn) => {
+            try {
+                fn();
+            } catch (e) {
+                console.warn(`[Lumon] Failed to clean up overlay ${label}: ${e}`);
+            }
+        };
 
-        if (this._capturedEventId && this._backdrop) {
-            this._backdrop.disconnect(this._capturedEventId);
-            this._capturedEventId = 0;
-        }
+        safe('close', () => this.close(true));
+        safe('grab release', () => this._releaseGrab());
 
-        if (this._backdropKeyPressId && this._backdrop) {
-            this._backdrop.disconnect(this._backdropKeyPressId);
-            this._backdropKeyPressId = 0;
-        }
+        const backdrop = this._backdrop;
+        const capturedEventId = this._capturedEventId;
+        this._capturedEventId = 0;
+        if (capturedEventId && backdrop)
+            safe('captured-event listener', () => backdrop.disconnect(capturedEventId));
 
-        if (this._entryKeyPressId && this._entry) {
-            this._entry.clutter_text.disconnect(this._entryKeyPressId);
-            this._entryKeyPressId = 0;
-        }
+        const backdropKeyPressId = this._backdropKeyPressId;
+        this._backdropKeyPressId = 0;
+        if (backdropKeyPressId && backdrop)
+            safe('backdrop key-press listener', () => backdrop.disconnect(backdropKeyPressId));
 
-        if (this._entryActivateId && this._entry) {
-            this._entry.clutter_text.disconnect(this._entryActivateId);
-            this._entryActivateId = 0;
-        }
+        const entry = this._entry;
+        const entryKeyPressId = this._entryKeyPressId;
+        this._entryKeyPressId = 0;
+        if (entryKeyPressId && entry)
+            safe('entry key-press listener', () => entry.clutter_text.disconnect(entryKeyPressId));
 
-        if (this._entryTextChangedId && this._entry) {
-            this._entry.clutter_text.disconnect(this._entryTextChangedId);
-            this._entryTextChangedId = 0;
-        }
+        const entryActivateId = this._entryActivateId;
+        this._entryActivateId = 0;
+        if (entryActivateId && entry)
+            safe('entry activate listener', () => entry.clutter_text.disconnect(entryActivateId));
 
-        if (this._stageSizeChangedId) {
-            global.stage.disconnect(this._stageSizeChangedId);
-            this._stageSizeChangedId = 0;
-        }
+        const entryTextChangedId = this._entryTextChangedId;
+        this._entryTextChangedId = 0;
+        if (entryTextChangedId && entry)
+            safe('entry text-changed listener', () => entry.clutter_text.disconnect(entryTextChangedId));
 
-        if (this._settings) {
-            for (const id of this._settingSignalIds)
-                this._settings.disconnect(id);
-        }
+        const stageSizeChangedId = this._stageSizeChangedId;
+        this._stageSizeChangedId = 0;
+        if (stageSizeChangedId)
+            safe('stage notify::size listener', () => global.stage.disconnect(stageSizeChangedId));
+
+        const settingSignalIds = this._settingSignalIds;
         this._settingSignalIds = [];
-
-        this._clearPreviousFocus();
-
-        if (this._presentation) {
-            this._presentation.destroy();
-            this._presentation = null;
+        const settings = this._settings;
+        if (settings) {
+            for (const id of settingSignalIds)
+                safe('setting listener', () => settings.disconnect(id));
         }
 
-        if (this._resultList) {
-            this._resultList.destroy();
-            this._resultList = null;
-        }
+        safe('previous focus', () => this._clearPreviousFocus());
 
-        if (this._container)
-            this._container.remove_all_transitions();
+        const presentation = this._presentation;
+        this._presentation = null;
+        if (presentation)
+            safe('presentation controller', () => presentation.destroy());
 
-        if (this._backdrop) {
-            this._backdrop.destroy();
-            this._backdrop = null;
-        }
+        const resultList = this._resultList;
+        this._resultList = null;
+        if (resultList)
+            safe('result list', () => resultList.destroy());
+
+        const container = this._container;
+        if (container)
+            safe('container transitions', () => container.remove_all_transitions());
+
+        this._backdrop = null;
+        if (backdrop)
+            safe('backdrop destroy', () => backdrop.destroy());
 
         this._container = null;
         this._anchorBox = null;

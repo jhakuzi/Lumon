@@ -39,51 +39,63 @@ export class ProviderRegistry {
     constructor({settings = null, onProvidersChanged = null} = {}) {
         this._settings = settings;
         this._onProvidersChanged = onProvidersChanged;
-        this._appProvider = new AppSearchProvider();
+        this._appProvider = null;
         this._gnomeRemotePool = new Map();
         this._effectiveProviders = [];
-        this._searchSettings = new Gio.Settings({schema_id: SEARCH_PROVIDERS_SCHEMA});
-        this._appSystem = Shell.AppSystem.get_default();
-        this._parentalControls = ParentalControlsManager.getDefault();
+        this._searchSettings = null;
+        this._appSystem = null;
+        this._parentalControls = null;
         this._gnomeSignalIds = [];
         this._lumonSignalIds = [];
+        this._installedChangedId = 0;
+        this._appFilterChangedId = 0;
         this._reloadIdleId = 0;
         this._pendingReloadGnome = false;
         this._pendingNeedsRequery = false;
 
-        for (const key of WATCHED_GNOME_KEYS) {
-            const id = this._searchSettings.connect(
-                `changed::${key}`,
+        try {
+            this._appProvider = new AppSearchProvider();
+            this._searchSettings = new Gio.Settings({schema_id: SEARCH_PROVIDERS_SCHEMA});
+            this._appSystem = Shell.AppSystem.get_default();
+            this._parentalControls = ParentalControlsManager.getDefault();
+
+            for (const key of WATCHED_GNOME_KEYS) {
+                const id = this._searchSettings.connect(
+                    `changed::${key}`,
+                    () => this._scheduleApply({reloadGnome: true, needsRequery: true}),
+                );
+                this._gnomeSignalIds.push(id);
+            }
+
+            if (this._settings) {
+                for (const key of WATCHED_LUMON_KEYS) {
+                    const id = this._settings.connect(
+                        `changed::${key}`,
+                        () => this._scheduleApply({
+                            reloadGnome: false,
+                            needsRequery: key !== 'provider-order',
+                        }),
+                    );
+                    this._lumonSignalIds.push(id);
+                }
+            }
+
+            this._installedChangedId = this._appSystem.connect(
+                'installed-changed',
                 () => this._scheduleApply({reloadGnome: true, needsRequery: true}),
             );
-            this._gnomeSignalIds.push(id);
+
+            this._appFilterChangedId = this._parentalControls.connect(
+                'app-filter-changed',
+                () => this._scheduleApply({reloadGnome: true, needsRequery: true}),
+            );
+
+            this._reloadGnomePool();
+            this._recomputeEffectiveProviders({notify: false, needsRequery: false});
+        } catch (e) {
+            this.destroy();
+            throw e;
         }
-
-        if (this._settings) {
-            for (const key of WATCHED_LUMON_KEYS) {
-                const id = this._settings.connect(
-                    `changed::${key}`,
-                    () => this._scheduleApply({
-                        reloadGnome: false,
-                        needsRequery: key !== 'provider-order',
-                    }),
-                );
-                this._lumonSignalIds.push(id);
-            }
-        }
-
-        this._installedChangedId = this._appSystem.connect(
-            'installed-changed',
-            () => this._scheduleApply({reloadGnome: true, needsRequery: true}),
-        );
-
-        this._appFilterChangedId = this._parentalControls.connect(
-            'app-filter-changed',
-            () => this._scheduleApply({reloadGnome: true, needsRequery: true}),
-        );
-
-        this._reloadGnomePool();
-        this._recomputeEffectiveProviders({notify: false, needsRequery: false});
     }
 
     _scheduleApply({reloadGnome = false, needsRequery = false} = {}) {
@@ -240,41 +252,80 @@ export class ProviderRegistry {
     }
 
     destroy() {
-        if (this._reloadIdleId) {
-            GLib.source_remove(this._reloadIdleId);
-            this._reloadIdleId = 0;
+        const reloadIdleId = this._reloadIdleId;
+        this._reloadIdleId = 0;
+        if (reloadIdleId) {
+            try {
+                GLib.source_remove(reloadIdleId);
+            } catch (e) {
+                console.warn(`[Lumon] Failed to remove provider registry idle source: ${e}`);
+            }
         }
 
-        if (this._searchSettings) {
-            for (const id of this._gnomeSignalIds)
-                this._searchSettings.disconnect(id);
-        }
+        const gnomeSignalIds = this._gnomeSignalIds;
         this._gnomeSignalIds = [];
-
-        if (this._settings) {
-            for (const id of this._lumonSignalIds)
-                this._settings.disconnect(id);
+        const searchSettings = this._searchSettings;
+        if (searchSettings) {
+            for (const id of gnomeSignalIds) {
+                try {
+                    searchSettings.disconnect(id);
+                } catch (e) {
+                    console.warn(`[Lumon] Failed to disconnect GNOME search signal: ${e}`);
+                }
+            }
         }
+
+        const lumonSignalIds = this._lumonSignalIds;
         this._lumonSignalIds = [];
-
-        if (this._installedChangedId && this._appSystem) {
-            this._appSystem.disconnect(this._installedChangedId);
-            this._installedChangedId = 0;
+        const settings = this._settings;
+        if (settings) {
+            for (const id of lumonSignalIds) {
+                try {
+                    settings.disconnect(id);
+                } catch (e) {
+                    console.warn(`[Lumon] Failed to disconnect Lumon search signal: ${e}`);
+                }
+            }
         }
 
-        if (this._appFilterChangedId && this._parentalControls) {
-            this._parentalControls.disconnect(this._appFilterChangedId);
-            this._appFilterChangedId = 0;
+        const installedChangedId = this._installedChangedId;
+        this._installedChangedId = 0;
+        if (installedChangedId && this._appSystem) {
+            try {
+                this._appSystem.disconnect(installedChangedId);
+            } catch (e) {
+                console.warn(`[Lumon] Failed to disconnect installed-changed: ${e}`);
+            }
         }
 
-        for (const adapter of this._gnomeRemotePool.values())
-            adapter.destroy();
+        const appFilterChangedId = this._appFilterChangedId;
+        this._appFilterChangedId = 0;
+        if (appFilterChangedId && this._parentalControls) {
+            try {
+                this._parentalControls.disconnect(appFilterChangedId);
+            } catch (e) {
+                console.warn(`[Lumon] Failed to disconnect app-filter-changed: ${e}`);
+            }
+        }
+
+        for (const adapter of this._gnomeRemotePool.values()) {
+            try {
+                adapter.destroy();
+            } catch (e) {
+                console.warn(`[Lumon] Failed to destroy remote provider adapter: ${e}`);
+            }
+        }
         this._gnomeRemotePool.clear();
         this._effectiveProviders = [];
 
-        if (this._appProvider) {
-            this._appProvider.destroy();
-            this._appProvider = null;
+        const appProvider = this._appProvider;
+        this._appProvider = null;
+        if (appProvider) {
+            try {
+                appProvider.destroy();
+            } catch (e) {
+                console.warn(`[Lumon] Failed to destroy app search provider: ${e}`);
+            }
         }
 
         this._searchSettings = null;

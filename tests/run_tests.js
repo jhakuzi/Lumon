@@ -58,6 +58,7 @@ import {
     toggleDisabledProvider,
 } from '../src/search/providerConfig.js';
 import {PREFIX_LIST, parseSearchQuery} from '../src/search/queryParser.js';
+import {ExtensionLifecycle} from '../src/lifecycle.js';
 import {SearchController} from '../src/search/searchController.js';
 
 let passed = 0;
@@ -2215,6 +2216,205 @@ async function main() {
             });
         });
         assert(proc.get_successful(), `test_dev_sh.sh failed:\n${stdout}\n${stderr}`);
+    });
+
+    await runTest('ExtensionLifecycle rolls back partial enable() failures, isolates cleanup, and degrades optional D-Bus (LUM-015)', () => {
+        function makeHarness(failAt = null, throwInCleanup = null) {
+            const log = [];
+            const warnings = [];
+            let nextSignal = 1;
+            const connectedSignals = new Set();
+
+            const maybeFail = (step, label) => {
+                if (failAt === step)
+                    throw new Error(`boom:${label}`);
+            };
+            const maybeCleanupFail = (step, label) => {
+                if (throwInCleanup === step)
+                    throw new Error(`cleanup-boom:${label}`);
+            };
+
+            const settings = {
+                get_boolean: () => false,
+                connect: () => {
+                    maybeFail('connect-prefixes', 'connect-prefixes');
+                    const id = nextSignal++;
+                    connectedSignals.add(id);
+                    log.push(`settings.connect:${id}`);
+                    return id;
+                },
+                disconnect: id => {
+                    maybeCleanupFail('connect-prefixes', 'connect-prefixes');
+                    connectedSignals.delete(id);
+                    log.push(`settings.disconnect:${id}`);
+                },
+            };
+
+            const lifecycle = new ExtensionLifecycle({
+                createSettings: () => {
+                    log.push('settings.create');
+                    return settings;
+                },
+                createProviderRegistry: () => {
+                    maybeFail('providerRegistry', 'providerRegistry');
+                    log.push('providerRegistry.create');
+                    return {
+                        getProviders: () => [],
+                        getLocalCapabilities: () => ({searchApplications: true, searchSystemActions: true}),
+                        destroy: () => {
+                            maybeCleanupFail('providerRegistry', 'providerRegistry');
+                            log.push('providerRegistry.destroy');
+                        },
+                    };
+                },
+                createSearchController: () => {
+                    maybeFail('searchController', 'searchController');
+                    log.push('searchController.create');
+                    return {
+                        setProviders: () => {},
+                        setEnableSearchPrefixes: () => {},
+                        destroy: () => {
+                            maybeCleanupFail('searchController', 'searchController');
+                            log.push('searchController.destroy');
+                        },
+                    };
+                },
+                createPositioner: () => {
+                    maybeFail('positioner', 'positioner');
+                    log.push('positioner.create');
+                    return {
+                        destroy: () => {
+                            maybeCleanupFail('positioner', 'positioner');
+                            log.push('positioner.destroy');
+                        },
+                    };
+                },
+                createOverlay: () => {
+                    maybeFail('overlay', 'overlay');
+                    log.push('overlay.create');
+                    return {
+                        isOpen: false,
+                        open: () => true,
+                        close: () => {},
+                        reposition: () => {},
+                        onProvidersChanged: () => {},
+                        setSearchResults: () => {},
+                        clearSearchResults: () => {},
+                        destroy: () => {
+                            maybeCleanupFail('overlay', 'overlay');
+                            log.push('overlay.destroy');
+                        },
+                    };
+                },
+                createKeybindings: () => {
+                    log.push('keybindings.create');
+                    return {
+                        enable: () => {
+                            maybeFail('keybindings', 'keybindings');
+                            log.push('keybindings.enable');
+                        },
+                        disable: () => {
+                            maybeCleanupFail('keybindings', 'keybindings');
+                            log.push('keybindings.disable');
+                        },
+                    };
+                },
+                createDbusPreview: () => ({
+                    export: () => {
+                        maybeFail('dbus', 'dbus');
+                        log.push('dbus.export');
+                    },
+                    unexport: () => {
+                        maybeCleanupFail('dbus', 'dbus');
+                        log.push('dbus.unexport');
+                    },
+                }),
+                getActionMode: () => 1,
+                normalActionMode: 1,
+                onWarn: msg => warnings.push(msg),
+            });
+
+            return {lifecycle, log, warnings, connectedSignals};
+        }
+
+        // Failure after each mandatory step preserves original error and rolls back prior resources.
+        const cases = [
+            {failAt: 'searchController', expected: ['providerRegistry.destroy']},
+            {failAt: 'connect-prefixes', expected: ['searchController.destroy', 'providerRegistry.destroy']},
+            {failAt: 'positioner', expected: ['settings.disconnect:1', 'searchController.destroy', 'providerRegistry.destroy']},
+            {failAt: 'overlay', expected: ['settings.disconnect:1', 'searchController.destroy', 'providerRegistry.destroy', 'positioner.destroy']},
+            {failAt: 'keybindings', expected: ['keybindings.disable', 'overlay.destroy', 'settings.disconnect:1', 'searchController.destroy', 'providerRegistry.destroy', 'positioner.destroy']},
+        ];
+
+        for (const c of cases) {
+            const h = makeHarness(c.failAt);
+            let caught = null;
+            try {
+                h.lifecycle.enable();
+            } catch (e) {
+                caught = e;
+            }
+            assert(caught !== null && caught.message === `boom:${c.failAt}`, `expected original error for ${c.failAt}`);
+            assertEqual(h.connectedSignals.size, 0, `no leaked signals after failure at ${c.failAt}`);
+            for (const step of c.expected)
+                assert(h.log.includes(step), `expected cleanup step ${step} after failure at ${c.failAt}`);
+            // Repeated disable() must be a safe no-op.
+            const before = h.log.length;
+            h.lifecycle.disable();
+            assertEqual(h.log.length, before, `repeated disable() must be idempotent after ${c.failAt}`);
+        }
+
+        // Optional D-Bus export failure warns without throwing or disabling mandatory resources.
+        const dbusFail = makeHarness('dbus');
+        dbusFail.lifecycle.enable();
+        assertEqual(dbusFail.warnings.length, 1, 'D-Bus failure must emit a single warning');
+        assert(dbusFail.log.includes('keybindings.enable'), 'keybindings must remain active when D-Bus fails');
+        assert(!dbusFail.log.includes('overlay.destroy'), 'overlay must stay alive when optional D-Bus fails');
+        dbusFail.lifecycle.disable();
+        assert(dbusFail.log.includes('overlay.destroy'), 'disable() still cleans up mandatory resources');
+        assert(!dbusFail.log.includes('dbus.unexport'), 'failed D-Bus export must not be unexported');
+
+        // Cleanup failure isolation preserves original initialization error and cleans remaining resources.
+        const isolated = makeHarness('keybindings', 'overlay');
+        let origErr = null;
+        try {
+            isolated.lifecycle.enable();
+        } catch (e) {
+            origErr = e;
+        }
+        assert(origErr !== null && origErr.message === 'boom:keybindings', 'cleanup failure must not mask original enable() error');
+        assert(isolated.log.includes('providerRegistry.destroy'), 'providerRegistry must still be cleaned up if overlay.destroy throws');
+        assert(isolated.log.includes('positioner.destroy'), 'positioner must still be cleaned up if overlay.destroy throws');
+        assertEqual(isolated.connectedSignals.size, 0, 'settings signal must still disconnect if overlay.destroy throws');
+
+        // Re-enabling after a failed enable() succeeds cleanly.
+        let attempts = 0;
+        const retry = new ExtensionLifecycle({
+            createSettings: () => ({get_boolean: () => false, connect: () => 1, disconnect: () => {}}),
+            createProviderRegistry: () => ({
+                getProviders: () => [],
+                getLocalCapabilities: () => ({searchApplications: true, searchSystemActions: true}),
+                destroy: () => {},
+            }),
+            createSearchController: () => ({destroy: () => {}}),
+            createPositioner: () => ({destroy: () => {}}),
+            createOverlay: () => {
+                if (++attempts === 1)
+                    throw new Error('transient');
+                return {isOpen: false, destroy: () => {}};
+            },
+            createKeybindings: () => ({enable: () => {}, disable: () => {}}),
+            onWarn: () => {},
+        });
+        let firstFailed = false;
+        try {
+            retry.enable();
+        } catch {
+            firstFailed = true;
+        }
+        assert(firstFailed, 'first attempt should fail');
+        retry.enable();
+        retry.disable();
     });
 }
 
