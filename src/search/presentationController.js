@@ -65,7 +65,6 @@ export class PresentationController {
         this._query = '';
         this._querySeq = 0;
         this._lastIsPending = false;
-        this._lastIsNewQuery = false;
 
         this._actionableItems = [];
         this._displayItems = [];
@@ -115,7 +114,7 @@ export class PresentationController {
         this._query = query;
         this._querySeq = querySeq;
         this._lastIsPending = Boolean(isPending);
-        this._lastIsNewQuery = Boolean(isNewQuery);
+        const emitNewQuery = Boolean(isNewQuery);
 
         // Case 0: Explicit contextual status (prefix hint, unavailable provider,
         // or no providers enabled). Never show stale rows or "No results".
@@ -127,7 +126,7 @@ export class PresentationController {
             this._actionableItems = [];
             this._displayItems = [];
             this._shrinkTailItems = [];
-            this._emit(statusMessage);
+            this._emit(statusMessage, emitNewQuery);
             return;
         }
 
@@ -179,7 +178,7 @@ export class PresentationController {
             this._actionableItems = nextActionable;
             this._shrinkTailItems = nextTail;
             this._displayItems = nextDisplay;
-            this._emit('');
+            this._emit('', emitNewQuery);
             return;
         }
 
@@ -194,7 +193,7 @@ export class PresentationController {
                 this._cancelHandover();
                 this._mode = 'pending';
                 this._wasExpanded = true;
-                this._emit('Searching…');
+                this._emit('Searching…', emitNewQuery);
                 return;
             }
 
@@ -221,7 +220,7 @@ export class PresentationController {
                 }
 
                 this._mode = 'handover';
-                this._emit('');
+                this._emit('', emitNewQuery);
                 this._scheduleHandoverTimeout(remaining);
                 return;
             }
@@ -229,7 +228,7 @@ export class PresentationController {
             // Already expanded in 'pending' or 'no-results' — show compact pending.
             this._cancelHandover();
             this._mode = 'pending';
-            this._emit('Searching…');
+            this._emit('Searching…', emitNewQuery);
             return;
         }
 
@@ -241,7 +240,7 @@ export class PresentationController {
         this._actionableItems = [];
         this._displayItems = [];
         this._shrinkTailItems = [];
-        this._emit('No results');
+        this._emit('No results', emitNewQuery);
     }
 
     onCleared() {
@@ -255,7 +254,6 @@ export class PresentationController {
         this._query = '';
         this._querySeq = 0;
         this._lastIsPending = false;
-        this._lastIsNewQuery = false;
         this._actionableItems = [];
         this._displayItems = [];
         this._shrinkTailItems = [];
@@ -267,8 +265,9 @@ export class PresentationController {
      * presentation snapshot (including handover and shrink-hold tails).
      *
      * @param {Iterable<string>} activeProviderIds Currently active provider IDs.
+     * @param {{isRequerying?: boolean}} [options={}] True when a requery is pending.
      */
-    onProvidersChanged(activeProviderIds) {
+    onProvidersChanged(activeProviderIds, {isRequerying = false} = {}) {
         if (this._destroyed)
             return;
 
@@ -307,10 +306,25 @@ export class PresentationController {
                 this._cancelShrink();
 
             if (nextActionable.length === 0) {
-                if (this._lastIsPending) {
+                this._cancelShrink();
+                this._shrinkTailItems = [];
+                const stillPending = this._lastIsPending || Boolean(isRequerying);
+                if (isRequerying)
+                    this._lastIsPending = true;
+
+                if (stillPending) {
                     if (nextDisplay.length > 0) {
-                        this._mode = 'handover';
-                        this._emit('');
+                        const nowMs = this._now();
+                        if (this._handoverDeadlineMs === null)
+                            this._handoverDeadlineMs = nowMs + this._handoverTimeoutMs;
+                        const remaining = Math.max(0, this._handoverDeadlineMs - nowMs);
+                        if (remaining <= 0) {
+                            this._commitPendingState();
+                        } else {
+                            this._mode = 'handover';
+                            this._emit('');
+                            this._scheduleHandoverTimeout(remaining);
+                        }
                     } else {
                         this._cancelHandover();
                         this._mode = 'pending';
@@ -318,7 +332,6 @@ export class PresentationController {
                     }
                 } else {
                     this._cancelHandover();
-                    this._cancelShrink();
                     this._mode = 'no-results';
                     this._displayItems = [];
                     this._emit('No results');
@@ -387,7 +400,7 @@ export class PresentationController {
         this._shrinkDeadlineMs = null;
     }
 
-    _emit(statusText) {
+    _emit(statusText, isNewQuery = false) {
         if (this._destroyed || !this._onPresent)
             return;
 
@@ -395,7 +408,7 @@ export class PresentationController {
             mode: this._mode,
             query: this._query,
             querySeq: this._querySeq,
-            isNewQuery: this._lastIsNewQuery,
+            isNewQuery: Boolean(isNewQuery),
             isPending: this._lastIsPending,
             actionableItems: [...this._actionableItems],
             displayItems: [...this._displayItems],
@@ -413,7 +426,6 @@ export class PresentationController {
         this._query = '';
         this._querySeq = 0;
         this._lastIsPending = false;
-        this._lastIsNewQuery = false;
         this._actionableItems = [];
         this._displayItems = [];
         this._shrinkTailItems = [];

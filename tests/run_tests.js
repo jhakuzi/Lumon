@@ -2984,6 +2984,57 @@ async function main() {
             }
         }
     });
+
+    await runTest('PresentationController treats isNewQuery as one-shot and bounds shrink-to-handover (LUM-002, LUM-011)', () => {
+        const clock = makeFakeClock();
+        const snaps = [];
+        const pc = new PresentationController({
+            handoverTimeoutMs: 200,
+            shrinkHoldMs: 120,
+            maxVisibleRows: 5,
+            now: clock.now,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onPresent: s => snaps.push(s),
+        });
+
+        const app0 = makeItem('applications', 'a0.desktop', 'App 0');
+        const rem1 = makeItem('settings', 's1', 'Setting 1');
+
+        // Initial results emit isNewQuery: true; narrowing starts shrink-hold with isNewQuery: true.
+        pc.onSearchUpdate({query: 'a', querySeq: 1, items: [app0, rem1], isNewQuery: true, isPending: false});
+        assertEqual(snaps[snaps.length - 1].isNewQuery, true);
+        pc.onSearchUpdate({query: 'ap', querySeq: 2, items: [app0], isNewQuery: true, isPending: true});
+        assertEqual(snaps[snaps.length - 1].isNewQuery, true);
+
+        // Shrink-hold expiry must emit isNewQuery: false so manual selection is preserved.
+        clock.advanceBy(120);
+        assertEqual(snaps[snaps.length - 1].isNewQuery, false, 'shrink commit must not leak isNewQuery: true');
+        assertEqual(snaps[snaps.length - 1].displayItems.length, 1);
+
+        // Removing sole actionable provider while shrink tail is active hands off to bounded handover.
+        pc.onSearchUpdate({query: 'a', querySeq: 3, items: [app0, rem1], isNewQuery: true, isPending: false});
+        pc.onSearchUpdate({query: 'ap', querySeq: 4, items: [app0], isNewQuery: true, isPending: true});
+        pc.onProvidersChanged(['settings']);
+        assertEqual(snaps[snaps.length - 1].mode, 'handover');
+        assertEqual(snaps[snaps.length - 1].isNewQuery, false, 'onProvidersChanged must not leak isNewQuery: true');
+        assertEqual(snaps[snaps.length - 1].actionableItems.length, 0);
+        assertEqual(snaps[snaps.length - 1].displayItems.length, 1);
+
+        clock.advanceBy(200);
+        assertEqual(snaps[snaps.length - 1].mode, 'pending', 'bounded handover must settle to pending');
+        assertEqual(snaps[snaps.length - 1].isNewQuery, false, 'handover timeout must not leak isNewQuery: true');
+        assertEqual(clock.pendingCount(), 0, 'no dangling shrink or handover timers');
+
+        // Handover timeout on idle first search also emits isNewQuery: false.
+        pc.onCleared();
+        pc.onSearchUpdate({query: 'z', querySeq: 5, items: [], isNewQuery: true, isPending: true});
+        clock.advanceBy(200);
+        assertEqual(snaps[snaps.length - 1].mode, 'pending');
+        assertEqual(snaps[snaps.length - 1].isNewQuery, false);
+
+        pc.destroy();
+    });
 }
 
 const loop = new GLib.MainLoop(null, false);
