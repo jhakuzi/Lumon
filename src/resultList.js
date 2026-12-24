@@ -20,7 +20,7 @@ import {
 
 const ICON_SIZE = 32;
 const POINTER_MOVE_THRESHOLD_PX = 1;
-const SCROLLBAR_GUTTER_WIDTH_PX = 18;
+const SCROLLBAR_GUTTER_WIDTH_PX = 14;
 const INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
 const OVERLAY_SCROLLING_KEY = 'overlay-scrolling';
 const EXPAND_DURATION_MS = 155;
@@ -971,6 +971,7 @@ export class ResultList {
 
         const containerNode = this.actor.peek_theme_node();
         const containerVertChrome = containerNode ? containerNode.get_vertical_padding() : 0;
+        const containerHorizChrome = containerNode ? containerNode.get_horizontal_padding() : 0;
         const maxScrollHeight = Math.max(0, Math.floor(maxAvailableHeight - containerVertChrome));
 
         let targetHeight = 0;
@@ -983,7 +984,7 @@ export class ResultList {
             const spacing = listThemeNode ? listThemeNode.get_length('spacing') : 0;
             const listVertPad = listThemeNode ? listThemeNode.get_vertical_padding() : 0;
             const listHorizPad = listThemeNode ? listThemeNode.get_horizontal_padding() : 0;
-            const innerWidth = Math.max(0, width - listHorizPad);
+            const innerWidth = Math.max(0, width - containerHorizChrome - listHorizPad);
 
             const visibleCount = Math.min(this._records.length, this._maxVisibleResults);
             const rowHeights = [];
@@ -1016,7 +1017,8 @@ export class ResultList {
             }
         } else if (this._statusLabel.visible) {
             this._destroyExitingRows();
-            const [, labelHeight] = this._statusLabel.get_preferred_height(width);
+            const labelWidth = Math.max(0, width - containerHorizChrome);
+            const [, labelHeight] = this._statusLabel.get_preferred_height(labelWidth);
             targetHeight = Math.max(
                 0,
                 Math.min(Math.ceil(labelHeight + containerVertChrome), Math.floor(maxAvailableHeight)),

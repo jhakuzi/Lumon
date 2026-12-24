@@ -12,6 +12,8 @@
 
 .lumon-container {
     margin: 0;
+    padding-left: 0;
+    padding-right: 0;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
@@ -19,7 +21,7 @@
 .lumon-container .lumon-search-entry:hover,
 .lumon-container .lumon-search-entry:focus,
 .lumon-container .lumon-search-entry:insensitive {
-    margin: 0;
+    margin: 0 12px;
     width: auto;
     border-radius: 9px;
 }
@@ -27,6 +29,16 @@
 .lumon-results-container {
     margin: 0;
     padding-top: 8px;
+}
+
+.lumon-results-container:ltr {
+    padding-left: 12px;
+    padding-right: 2px;
+}
+
+.lumon-results-container:rtl {
+    padding-right: 12px;
+    padding-left: 2px;
 }
 
 .lumon-results-container-up {
@@ -43,6 +55,14 @@
     spacing: 2px;
     padding: 0;
     margin: 0;
+}
+
+.lumon-results-list:ltr {
+    padding-right: 10px;
+}
+
+.lumon-results-list:rtl {
+    padding-left: 10px;
 }
 
 .lumon-result-row {
@@ -69,14 +89,6 @@
     spacing: 2px;
 }
 
-.lumon-result-text:ltr {
-    padding-right: 12px;
-}
-
-.lumon-result-text:rtl {
-    padding-left: 12px;
-}
-
 .lumon-result-title {
     font-weight: bold;
     spacing: 0;
@@ -88,4 +100,12 @@
 
 .lumon-empty-label {
     padding: 16px 8px;
+}
+
+.lumon-empty-label:ltr {
+    margin-right: 10px;
+}
+
+.lumon-empty-label:rtl {
+    margin-left: 10px;
 }
