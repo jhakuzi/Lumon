@@ -1,5 +1,6 @@
 import GLib from 'gi://GLib';
 
+import {LayoutStabilizer} from '../src/search/layoutStabilizer.js';
 import {
     dedupeItemsByKey,
     makeResultKey,
@@ -30,6 +31,44 @@ function delay(ms) {
             return GLib.SOURCE_REMOVE;
         });
     });
+}
+
+function makeFakeClock() {
+    let nowMs = 0;
+    let nextId = 1;
+    const timers = new Map();
+
+    return {
+        now: () => nowMs,
+        scheduleTimeout: (delayMs, cb) => {
+            const id = nextId++;
+            timers.set(id, {at: nowMs + delayMs, cb});
+            return id;
+        },
+        clearTimeout: id => {
+            timers.delete(id);
+        },
+        advanceBy(ms) {
+            const target = nowMs + ms;
+            while (true) {
+                let earliestId = null;
+                let earliest = null;
+                for (const [id, entry] of timers.entries()) {
+                    if (entry.at <= target && (!earliest || entry.at < earliest.at)) {
+                        earliestId = id;
+                        earliest = entry;
+                    }
+                }
+                if (!earliest)
+                    break;
+                timers.delete(earliestId);
+                nowMs = earliest.at;
+                earliest.cb();
+            }
+            nowMs = target;
+        },
+        pendingCount: () => timers.size,
+    };
 }
 
 function makeItem(providerId, id, name = id) {
@@ -164,7 +203,7 @@ async function main() {
 
         const controller = new SearchController([local, remote], {
             onResults: payload => events.push(payload),
-        }, {remoteDebounceMs: 20});
+        }, {remoteDebounceMs: 20, remoteAggregateMs: 10});
 
         controller.search('bl');
         await delay(90);
@@ -176,6 +215,82 @@ async function main() {
         assertEqual(events[1].isNewQuery, false, 'progressive publish is not a new query');
         assertEqual(events[1].isPending, false, 'all providers finished');
         assertEqual(events[1].items.map(i => i.providerId), ['applications', 'settings']);
+        controller.destroy();
+    });
+
+    await runTest('SearchController coalesces remote providers finishing close together', async () => {
+        const events = [];
+        const r1 = {
+            id: 'settings',
+            isRemote: true,
+            async search() {
+                await delay(5);
+                return {ids: ['s1'], items: [makeItem('settings', 's1')]};
+            },
+        };
+        const r2 = {
+            id: 'nautilus',
+            isRemote: true,
+            async search() {
+                await delay(15);
+                return {ids: ['n1'], items: [makeItem('nautilus', 'n1')]};
+            },
+        };
+        const r3 = {
+            id: 'clocks',
+            isRemote: true,
+            async search() {
+                await delay(120);
+                return {ids: ['c1'], items: [makeItem('clocks', 'c1')]};
+            },
+        };
+
+        const controller = new SearchController([r1, r2, r3], {
+            onResults: payload => events.push(payload),
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 45});
+
+        controller.search('ko');
+        await delay(160);
+
+        assertEqual(events.length, 2, 'r1 and r2 must coalesce before slow r3 arrives');
+        assertEqual(events[0].items.map(i => i.providerId), ['settings', 'nautilus'],
+            'coalesced snapshot should contain both fast remote providers in order');
+        assertEqual(events[0].isPending, true, 'slow provider still pending');
+        assertEqual(events[1].items.map(i => i.providerId), ['settings', 'nautilus', 'clocks'],
+            'final snapshot should include all three providers in order');
+        assertEqual(events[1].isPending, false, 'all providers settled');
+        controller.destroy();
+    });
+
+    await runTest('SearchController suppresses duplicate identical result snapshots', async () => {
+        const events = [];
+        const local = {
+            id: 'applications',
+            isRemote: false,
+            async search() {
+                return {ids: ['a'], items: [makeItem('applications', 'a', 'Alpha')]};
+            },
+        };
+        const p2 = {
+            id: 'settings',
+            isRemote: true,
+            async search() {
+                await delay(5);
+                return {ids: [], items: []};
+            },
+        };
+
+        const controller = new SearchController([local, p2], {
+            onResults: payload => events.push(payload),
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 0});
+
+        controller.search('a');
+        await delay(40);
+        // p2 finishing changes isPending from true -> false so exactly 2 events fire.
+        assertEqual(events.length, 2, 'distinct pending state emits once each');
+        // Calling setProviders with identical instance order should not re-emit.
+        controller.setProviders([local, p2]);
+        assertEqual(events.length, 2, 'identical provider list must not trigger redundant publish');
         controller.destroy();
     });
 
@@ -200,7 +315,7 @@ async function main() {
 
         const controller = new SearchController([first, second], {
             onResults: payload => events.push(payload),
-        }, {remoteDebounceMs: 0});
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 0});
 
         controller.search('test');
         await delay(80);
@@ -234,7 +349,7 @@ async function main() {
 
         const controller = new SearchController([local, remote], {
             onResults: () => {},
-        }, {remoteDebounceMs: 40});
+        }, {remoteDebounceMs: 40, remoteAggregateMs: 10});
 
         controller.search('f');
         await delay(5);
@@ -250,6 +365,7 @@ async function main() {
 
     await runTest('SearchController isolates provider failures and discards late cancelled results', async () => {
         const events = [];
+        const errors = [];
         let cancelledSeen = false;
         const failing = {
             id: 'broken',
@@ -272,7 +388,11 @@ async function main() {
 
         const controller = new SearchController([failing, slow], {
             onResults: payload => events.push(payload),
-        }, {remoteDebounceMs: 0});
+        }, {
+            remoteDebounceMs: 0,
+            remoteAggregateMs: 0,
+            onError: (id, e) => errors.push({id, msg: String(e)}),
+        });
 
         controller.search('old');
         await delay(10);
@@ -280,38 +400,81 @@ async function main() {
         await delay(80);
 
         assert(cancelledSeen, 'previous query cancellable must be cancelled');
+        assert(errors.length >= 1 && errors[0].id === 'broken', 'error hook should capture provider failure');
         const last = events[events.length - 1];
         assertEqual(last.query, 'new', 'late response from old query must be ignored');
         assertEqual(last.items.map(i => i.id), ['new'], 'only new query result should appear');
         controller.destroy();
     });
 
-    await runTest('SearchController cancel and destroy prevent stray callbacks', async () => {
-        let emissions = 0;
+    await runTest('SearchController handles empty pending then final empty state cleanly', async () => {
+        const events = [];
+        const local = {
+            id: 'applications',
+            isRemote: false,
+            async search() {
+                return {ids: [], items: []};
+            },
+        };
+        const slowRemote = {
+            id: 'settings',
+            isRemote: true,
+            async search() {
+                await delay(40);
+                return {ids: [], items: []};
+            },
+        };
+
+        const controller = new SearchController([local, slowRemote], {
+            onResults: payload => events.push(payload),
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 0});
+
+        controller.search('zzzz');
+        await delay(80);
+
+        assertEqual(events.length, 2, 'should emit pending empty then settled empty');
+        assertEqual(events[0].isPending, true, 'first empty state must be marked pending');
+        assertEqual(events[0].items.length, 0);
+        assertEqual(events[1].isPending, false, 'second empty state must be settled');
+        assertEqual(events[1].items.length, 0);
+        controller.destroy();
+    });
+
+    await runTest('SearchController cancel, clear, reopen, and destroy prevent stale callbacks', async () => {
+        const events = [];
+        let cleared = 0;
         const slow = {
             id: 'slow',
             isRemote: true,
-            async search() {
+            async search(terms) {
                 await delay(30);
-                return {ids: ['x'], items: [makeItem('slow', 'x')]};
+                return {ids: [terms[0]], items: [makeItem('slow', terms[0])]};
             },
         };
 
         const controller = new SearchController([slow], {
-            onResults: () => {
-                emissions++;
-            },
-        }, {remoteDebounceMs: 0});
+            onResults: payload => events.push(payload),
+            onCleared: () => cleared++,
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 0});
 
         controller.search('hello');
-        controller.cancel();
-        await delay(60);
-        assertEqual(emissions, 0, 'cancelled search must not publish');
+        controller.search('');
+        assertEqual(cleared, 1, 'clearing input should invoke onCleared immediately');
+        await delay(50);
+        assertEqual(events.length, 0, 'cleared query must not publish late results');
 
-        controller.search('world');
+        // Simulate close & reopen with a new query while previous request is in flight.
+        controller.search('stale');
+        controller.cancel();
+        controller.search('fresh');
+        await delay(60);
+        assertEqual(events.length, 1, 'only fresh query after reopen should publish');
+        assertEqual(events[0].query, 'fresh');
+
+        controller.search('afterDestroy');
         controller.destroy();
         await delay(60);
-        assertEqual(emissions, 0, 'destroyed controller must not publish');
+        assertEqual(events.length, 1, 'destroyed controller must not publish');
     });
 
     await runTest('SearchController setProviders cancels removed provider and drops its results', async () => {
@@ -333,7 +496,7 @@ async function main() {
 
         const controller = new SearchController([p1, p2], {
             onResults: payload => events.push(payload),
-        }, {remoteDebounceMs: 0});
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 0});
 
         controller.search('foo');
         await delay(25);
@@ -342,6 +505,55 @@ async function main() {
         controller.setProviders([p1]);
         assertEqual(events[events.length - 1].items.map(i => i.providerId), ['applications'],
             'disabled provider results must be removed immediately');
+        controller.destroy();
+    });
+
+    await runTest('SearchController replaces provider instance safely when provider ID is unchanged', async () => {
+        const events = [];
+        let oldCancelled = false;
+        let oldPrevIdsSeen = 'unset';
+        let newPrevIdsSeen = 'unset';
+
+        const oldProvider = {
+            id: 'settings',
+            isRemote: true,
+            async search(_terms, cancellable, previousIds) {
+                oldPrevIdsSeen = previousIds;
+                cancellable.connect(() => {
+                    oldCancelled = true;
+                });
+                await delay(40);
+                return {ids: ['old'], items: [makeItem('settings', 'old', 'Old Result')]};
+            },
+        };
+
+        const newProvider = {
+            id: 'settings',
+            isRemote: true,
+            async search(_terms, _cancellable, previousIds) {
+                newPrevIdsSeen = previousIds;
+                return {ids: ['new'], items: [makeItem('settings', 'new', 'New Result')]};
+            },
+        };
+
+        const controller = new SearchController([oldProvider], {
+            onResults: payload => events.push(payload),
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 0});
+
+        controller.search('bl');
+        await delay(5);
+        controller.setProviders([newProvider]);
+        await delay(60);
+
+        assert(oldCancelled, 'replaced provider instance request must be cancelled');
+        assertEqual(oldPrevIdsSeen, null, 'initial old provider search has no previousIds');
+        assertEqual(events.every(e => !e.items.some(i => i.id === 'old')), true,
+            'late result from replaced provider instance must be discarded');
+
+        controller.search('blu');
+        await delay(25);
+        assertEqual(newPrevIdsSeen, null, 'replaced provider must not inherit old subsearch state');
+        assertEqual(events[events.length - 1].items.map(i => i.id), ['new']);
         controller.destroy();
     });
 
@@ -369,6 +581,77 @@ async function main() {
             'prefix refinement must reuse full previous IDs');
         assertEqual(seenPrev[2].previousIds, null, 'unrelated query must reset subsearch');
         controller.destroy();
+    });
+
+    await runTest('LayoutStabilizer cancels deferred contraction when expansion arrives', () => {
+        const clock = makeFakeClock();
+        const applied = [];
+        const stabilizer = new LayoutStabilizer({
+            contractionDelayMs: 120,
+            now: clock.now,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onApplyHeight: (h, opts) => applied.push({h, animate: opts.animate}),
+        });
+
+        // 8 results -> immediate expansion.
+        stabilizer.requestHeight({desiredHeight: 400, isPending: false});
+        assertEqual(applied, [{h: 400, animate: true}], 'expansion applies immediately');
+
+        // 1 local result while remote pending -> deferred contraction.
+        stabilizer.requestHeight({desiredHeight: 56, isPending: true});
+        assertEqual(applied.length, 1, 'contraction while pending must be deferred');
+        assert(stabilizer.hasPendingContraction, 'contraction should be pending');
+
+        // 50ms later, 8 combined results arrive -> cancels contraction, zero shrink-expand.
+        clock.advanceBy(50);
+        stabilizer.requestHeight({desiredHeight: 400, isPending: false});
+        clock.advanceBy(200);
+        assertEqual(applied.length, 1, 'height should never shrink and re-expand');
+        assertEqual(clock.pendingCount(), 0, 'no dangling timers should remain');
+        stabilizer.destroy();
+    });
+
+    await runTest('LayoutStabilizer contracts promptly when settled and bounds continuous typing', () => {
+        const clock = makeFakeClock();
+        const applied = [];
+        const stabilizer = new LayoutStabilizer({
+            contractionDelayMs: 120,
+            now: clock.now,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onApplyHeight: (h, opts) => applied.push({h, animate: opts.animate}),
+        });
+
+        stabilizer.requestHeight({desiredHeight: 400, isPending: false});
+        // Pending contraction starts deadline at t=120.
+        stabilizer.requestHeight({desiredHeight: 100, isPending: true});
+        clock.advanceBy(60);
+        // Another keystroke at t=60 must NOT reset the deadline beyond t=120.
+        stabilizer.requestHeight({desiredHeight: 56, isPending: true});
+        clock.advanceBy(60);
+        assertEqual(applied.length, 2, 'bounded deadline must fire at t=120');
+        assertEqual(applied[1], {h: 56, animate: true}, 'latest pending target should be applied');
+
+        // Expand then settle immediately -> contracts without waiting 120ms.
+        stabilizer.requestHeight({desiredHeight: 350, isPending: false});
+        stabilizer.requestHeight({desiredHeight: 56, isPending: false});
+        assertEqual(applied[3], {h: 56, animate: true}, 'settled contraction applies promptly');
+        assertEqual(clock.pendingCount(), 0, 'no pending timer when settled');
+
+        // Immediate geometry correction cancels pending contraction.
+        stabilizer.requestHeight({desiredHeight: 300, isPending: false});
+        stabilizer.requestHeight({desiredHeight: 100, isPending: true});
+        stabilizer.requestHeight({desiredHeight: 200, isPending: true, immediate: true});
+        assertEqual(applied[applied.length - 1], {h: 200, animate: false}, 'immediate applies without animation');
+        assertEqual(clock.pendingCount(), 0, 'immediate cancels pending timer');
+
+        // Destroy prevents delayed callbacks.
+        stabilizer.requestHeight({desiredHeight: 80, isPending: true});
+        const countBeforeDestroy = applied.length;
+        stabilizer.destroy();
+        clock.advanceBy(500);
+        assertEqual(applied.length, countBeforeDestroy, 'destroyed stabilizer must not emit');
     });
 }
 

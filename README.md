@@ -42,10 +42,16 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
   - Keeps scroll position stable across incremental updates.
 - **Progressive asynchronous search controller** ([searchController.js](src/search/searchController.js)):
   - Local application search runs immediately with zero debounce and publishes right away.
-  - Remote D-Bus providers share a lightweight `75ms` debounce and single-frame idle coalescing (`GLib.idle_add`) so slow providers never block local results.
+  - Remote D-Bus providers share a lightweight `75ms` debounce (`GLib.timeout_add`) and a bounded `40ms` aggregation window (`GLib.timeout_add`) to coalesce closely spaced provider completions while flushing immediately once all providers settle.
+  - Duplicate identical result snapshots are suppressed.
   - Per-provider result buckets maintain deterministic ordering (`applications` first, then GNOME's configured `sort-order`) regardless of arrival order.
-  - Per-provider `Gio.Cancellable`, query sequence checks, and subsearch tracking using full unclipped ID lists.
+  - Per-provider `Gio.Cancellable`, query sequence checks, provider-instance identity checks (safe across `ProviderRegistry` reloads with unchanged provider IDs), and subsearch tracking using full unclipped ID lists.
   - Avoids flashing `"No results"` or collapsing height while remote providers are still pending.
+- **Asymmetric height stabilization & handover states** ([layoutStabilizer.js](src/search/layoutStabilizer.js), [resultList.js](src/resultList.js)):
+  - Expansions apply immediately (`155ms` `EASE_OUT_CUBIC`).
+  - Contractions while providers are pending are deferred within a bounded `120ms` deadline (`135ms` `EASE_OUT_CUBIC` when applied), cancelled immediately if more results arrive, and applied promptly once providers settle.
+  - When a new query has zero local results while remote providers are still running, previous rows become immediately non-interactive (cannot be selected, clicked, or activated via Enter) for a short `120ms` handover before settling to a compact pending state rather than leaving a large empty panel.
+  - Manual selection pushed out of view by higher-priority results is scrolled smoothly into view (`120ms` `EASE_OUT_CUBIC`).
 - **Dynamic GNOME search provider discovery** ([providerRegistry.js](src/search/providerRegistry.js), [remoteSearchProvider.js](src/search/remoteSearchProvider.js)):
   - Reuses `RemoteSearch.loadRemoteSearchProviders(searchSettings)` from GNOME Shell 51 without hardcoding provider lists.
   - Dynamically respects `org.gnome.desktop.search-providers` (`disable-external`, `disabled`, `enabled`, `sort-order`), `DefaultDisabled`, `AutoStart`, `installed-changed`, and `ParentalControlsManager`.
@@ -78,6 +84,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
     ├── resultList.js                                     # Keyed reconciliation, scroll, transitions
     └── search/
         ├── appSearchProvider.js                          # GNOME 51 AppSearchProvider adapter
+        ├── layoutStabilizer.js                           # Asymmetric height stabilization timer
         ├── providerRegistry.js                           # Dynamic GNOME search provider registry
         ├── reconciler.js                                 # Pure key/reconcile/selection helpers
         ├── remoteSearchProvider.js                       # RemoteSearchProvider wrapper & timeouts
