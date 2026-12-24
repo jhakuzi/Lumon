@@ -14,7 +14,10 @@ export default class LumonExtension extends Extension {
         this._settings = this.getSettings();
 
         this._providerRegistry = new ProviderRegistry({
-            onProvidersChanged: providers => this._searchController?.setProviders(providers),
+            onProvidersChanged: providers => {
+                this._searchController?.setProviders(providers);
+                this._overlay?.onProvidersChanged(providers);
+            },
         });
 
         this._searchController = new SearchController(

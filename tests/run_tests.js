@@ -1,7 +1,7 @@
 import GLib from 'gi://GLib';
 
 import {executeActivation} from '../src/search/activation.js';
-import {LayoutStabilizer} from '../src/search/layoutStabilizer.js';
+import {PresentationController} from '../src/search/presentationController.js';
 import {
     dedupeItemsByKey,
     makeResultKey,
@@ -584,75 +584,77 @@ async function main() {
         controller.destroy();
     });
 
-    await runTest('LayoutStabilizer cancels deferred contraction when expansion arrives', () => {
+    await runTest('PresentationController holds tail briefly on pending shrink and expands immediately', () => {
         const clock = makeFakeClock();
-        const applied = [];
-        const stabilizer = new LayoutStabilizer({
-            contractionDelayMs: 120,
+        const snapshots = [];
+        const pc = new PresentationController({
+            handoverTimeoutMs: 200,
+            shrinkHoldMs: 120,
             now: clock.now,
             scheduleTimeout: clock.scheduleTimeout,
             clearTimeout: clock.clearTimeout,
-            onApplyHeight: (h, opts) => applied.push({h, animate: opts.animate}),
+            onPresent: snap => snapshots.push(snap),
         });
 
-        // 8 results -> immediate expansion.
-        stabilizer.requestHeight({desiredHeight: 400, isPending: false});
-        assertEqual(applied, [{h: 400, animate: true}], 'expansion applies immediately');
+        const eight = Array.from({length: 8}, (_, i) => makeItem('applications', `app${i}.desktop`, `App ${i}`));
+        pc.onSearchUpdate({query: 'a', querySeq: 1, items: eight, isNewQuery: true, isPending: false});
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 8, 'initial 8 shown');
 
-        // 1 local result while remote pending -> deferred contraction.
-        stabilizer.requestHeight({desiredHeight: 56, isPending: true});
-        assertEqual(applied.length, 1, 'contraction while pending must be deferred');
-        assert(stabilizer.hasPendingContraction, 'contraction should be pending');
+        // Narrowing to 1 local result with same top key while remote is pending retains tail.
+        const one = [eight[0]];
+        pc.onSearchUpdate({query: 'ap', querySeq: 2, items: one, isNewQuery: true, isPending: true});
+        const held = snapshots[snapshots.length - 1];
+        assertEqual(held.mode, 'results');
+        assertEqual(held.actionableItems.length, 1, 'only current-query local item is actionable');
+        assertEqual(held.displayItems.length, 8, 'previous tail retained visually during shrink-hold');
 
-        // 50ms later, 8 combined results arrive -> cancels contraction, zero shrink-expand.
+        // 50ms later 8 combined results arrive -> cancels shrink timer, zero collapse.
         clock.advanceBy(50);
-        stabilizer.requestHeight({desiredHeight: 400, isPending: false});
-        clock.advanceBy(200);
-        assertEqual(applied.length, 1, 'height should never shrink and re-expand');
-        assertEqual(clock.pendingCount(), 0, 'no dangling timers should remain');
-        stabilizer.destroy();
+        pc.onSearchUpdate({query: 'ap', querySeq: 2, items: eight, isNewQuery: false, isPending: false});
+        assertEqual(snapshots[snapshots.length - 1].actionableItems.length, 8);
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 8);
+        assertEqual(clock.pendingCount(), 0, 'no dangling shrink timer');
+        pc.destroy();
     });
 
-    await runTest('LayoutStabilizer contracts promptly when settled and bounds continuous typing', () => {
+    await runTest('PresentationController retains non-interactive handover then settles to compact pending', () => {
         const clock = makeFakeClock();
-        const applied = [];
-        const stabilizer = new LayoutStabilizer({
-            contractionDelayMs: 120,
+        const snapshots = [];
+        const pc = new PresentationController({
+            handoverTimeoutMs: 200,
+            shrinkHoldMs: 120,
             now: clock.now,
             scheduleTimeout: clock.scheduleTimeout,
             clearTimeout: clock.clearTimeout,
-            onApplyHeight: (h, opts) => applied.push({h, animate: opts.animate}),
+            onPresent: snap => snapshots.push(snap),
         });
 
-        stabilizer.requestHeight({desiredHeight: 400, isPending: false});
-        // Pending contraction starts deadline at t=120.
-        stabilizer.requestHeight({desiredHeight: 100, isPending: true});
-        clock.advanceBy(60);
-        // Another keystroke at t=60 must NOT reset the deadline beyond t=120.
-        stabilizer.requestHeight({desiredHeight: 56, isPending: true});
-        clock.advanceBy(60);
-        assertEqual(applied.length, 2, 'bounded deadline must fire at t=120');
-        assertEqual(applied[1], {h: 56, animate: true}, 'latest pending target should be applied');
+        const eight = Array.from({length: 8}, (_, i) => makeItem('applications', `app${i}.desktop`, `App ${i}`));
+        pc.onSearchUpdate({query: 'fi', querySeq: 1, items: eight, isNewQuery: true, isPending: false});
 
-        // Expand then settle immediately -> contracts without waiting 120ms.
-        stabilizer.requestHeight({desiredHeight: 350, isPending: false});
-        stabilizer.requestHeight({desiredHeight: 56, isPending: false});
-        assertEqual(applied[3], {h: 56, animate: true}, 'settled contraction applies promptly');
-        assertEqual(clock.pendingCount(), 0, 'no pending timer when settled');
+        // Empty pending query enters non-interactive handover with retained rows.
+        pc.onSearchUpdate({query: 'kon', querySeq: 2, items: [], isNewQuery: true, isPending: true});
+        const handover = snapshots[snapshots.length - 1];
+        assertEqual(handover.mode, 'handover', 'must enter handover instead of empty panel');
+        assertEqual(handover.actionableItems.length, 0, 'handover rows must not be actionable');
+        assertEqual(handover.displayItems.length, 8, 'previous rows retained during handover');
 
-        // Immediate geometry correction cancels pending contraction.
-        stabilizer.requestHeight({desiredHeight: 300, isPending: false});
-        stabilizer.requestHeight({desiredHeight: 100, isPending: true});
-        stabilizer.requestHeight({desiredHeight: 200, isPending: true, immediate: true});
-        assertEqual(applied[applied.length - 1], {h: 200, animate: false}, 'immediate applies without animation');
-        assertEqual(clock.pendingCount(), 0, 'immediate cancels pending timer');
+        // Continuous typing at t=100 must NOT extend deadline beyond t=200.
+        clock.advanceBy(100);
+        pc.onSearchUpdate({query: 'konr', querySeq: 3, items: [], isNewQuery: true, isPending: true});
+        clock.advanceBy(100);
+        const pending = snapshots[snapshots.length - 1];
+        assertEqual(pending.mode, 'pending', 'must transition to compact pending at bounded deadline');
+        assertEqual(pending.statusText, 'Searching…');
+        assertEqual(pending.displayItems.length, 0);
+        assertEqual(clock.pendingCount(), 0, 'no dangling handover timer');
 
-        // Destroy prevents delayed callbacks.
-        stabilizer.requestHeight({desiredHeight: 80, isPending: true});
-        const countBeforeDestroy = applied.length;
-        stabilizer.destroy();
-        clock.advanceBy(500);
-        assertEqual(applied.length, countBeforeDestroy, 'destroyed stabilizer must not emit');
+        // Final results arrive -> transitions cleanly back to results.
+        const konrad = [makeItem('nautilus', 'k1', 'Konrad 1'), makeItem('nautilus', 'k2', 'Konrad 2')];
+        pc.onSearchUpdate({query: 'konr', querySeq: 3, items: konrad, isNewQuery: false, isPending: false});
+        assertEqual(snapshots[snapshots.length - 1].mode, 'results');
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 2);
+        pc.destroy();
     });
 
     await runTest('executeActivation activates default and manual selections after closing', () => {

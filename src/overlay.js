@@ -6,6 +6,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResultList} from './resultList.js';
 import {executeActivation} from './search/activation.js';
+import {PresentationController} from './search/presentationController.js';
 
 const OPEN_DURATION_MS = 150;
 const CLOSE_DURATION_MS = 120;
@@ -64,6 +65,10 @@ export class RunnerOverlay {
 
         this._resultList = new ResultList({
             onActivate: item => this._activateResult(item),
+        });
+
+        this._presentation = new PresentationController({
+            onPresent: snapshot => this._applyPresentation(snapshot),
         });
 
         this._container.add_child(this._entry);
@@ -200,22 +205,39 @@ export class RunnerOverlay {
     }
 
     setSearchResults(payload) {
-        if (!this._isOpen || !this._resultList)
+        if (!this._isOpen || !this._presentation)
             return;
 
-        const items = Array.isArray(payload) ? payload : (payload?.items ?? []);
-        const isNewQuery = Array.isArray(payload) ? false : Boolean(payload?.isNewQuery);
-        const isPending = Array.isArray(payload) ? false : Boolean(payload?.isPending);
+        if (Array.isArray(payload)) {
+            this._presentation.onSearchUpdate({
+                query: this._entry?.get_text() ?? '',
+                querySeq: this._searchController ? this._searchController.currentQuerySeq : 0,
+                items: payload,
+                isNewQuery: false,
+                isPending: false,
+            });
+            return;
+        }
 
-        this._resultList.setResults(items, {isNewQuery, isPending});
-        this._updateResultListHeight({animate: true, isPending});
+        this._presentation.onSearchUpdate(payload);
     }
 
     clearSearchResults() {
+        this._presentation?.onCleared();
+    }
+
+    onProvidersChanged(providers) {
+        const ids = Array.isArray(providers) ? providers.map(p => p.id) : [];
+        this._presentation?.onProvidersChanged(ids);
+    }
+
+    _applyPresentation(snapshot) {
         if (!this._resultList)
             return;
 
-        this._resultList.clear({animate: this._isOpen});
+        this._resultList.setPresentation(snapshot);
+        if (snapshot.mode !== 'idle')
+            this._updateResultListHeight({animate: true});
     }
 
     _savePreviousFocus() {
@@ -308,7 +330,7 @@ export class RunnerOverlay {
         return this._collapsedHeight;
     }
 
-    _updateResultListHeight({animate = true, isPending = false} = {}) {
+    _updateResultListHeight({animate = true} = {}) {
         if (!this._resultList || !this._lastGeom)
             return;
 
@@ -322,7 +344,7 @@ export class RunnerOverlay {
             this._lastGeom.maxHeight - collapsedHeight,
         );
 
-        this._resultList.updateMaxHeight(innerWidth, availableForResults, {animate, isPending});
+        this._resultList.updateMaxHeight(innerWidth, availableForResults, {animate});
     }
 
     _applyLayout() {
@@ -360,6 +382,7 @@ export class RunnerOverlay {
         this._activating = false;
         this._container.remove_all_transitions();
         this._searchController?.cancel();
+        this._presentation?.reset();
         this._resultList?.clear({animate: false});
         this._entry.set_text('');
 
@@ -436,6 +459,7 @@ export class RunnerOverlay {
             if (immediate && this._backdrop) {
                 this._openSeq++;
                 this._container?.remove_all_transitions();
+                this._presentation?.reset();
                 this._resultList?.clear({animate: false});
                 this._entry?.set_text('');
                 this._container?.set_opacity(255);
@@ -460,6 +484,7 @@ export class RunnerOverlay {
         }
 
         if (!this._container || !this._backdrop) {
+            this._presentation?.reset();
             this._resultList?.clear({animate: false});
             this._entry?.set_text('');
             return;
@@ -468,6 +493,7 @@ export class RunnerOverlay {
         this._container.remove_all_transitions();
 
         if (immediate || !St.Settings.get().enable_animations) {
+            this._presentation?.reset();
             this._resultList?.clear({animate: false});
             this._entry?.set_text('');
             this._container.set_opacity(255);
@@ -491,6 +517,7 @@ export class RunnerOverlay {
                 }
 
                 this._backdrop.hide();
+                this._presentation?.reset();
                 this._resultList?.clear({animate: false});
                 this._entry?.set_text('');
                 this._container.set_opacity(255);
@@ -548,6 +575,11 @@ export class RunnerOverlay {
         }
 
         this._clearPreviousFocus();
+
+        if (this._presentation) {
+            this._presentation.destroy();
+            this._presentation = null;
+        }
 
         if (this._resultList) {
             this._resultList.destroy();
