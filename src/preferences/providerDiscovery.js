@@ -359,32 +359,20 @@ function getSearchProviderDirs() {
 }
 
 /**
- * Discovers installed GNOME Shell search providers strictly read-only,
- * mirroring GNOME Shell 51's ui/remoteSearch.js discovery rules.
+ * Scans installed GNOME Shell search-provider `.ini` descriptors strictly
+ * read-only, mirroring GNOME Shell 51's ui/remoteSearch.js discovery rules.
  *
- * When a `parentalControls` client is provided, returns an empty result list
- * while pending or on verification errors so potentially restricted provider
- * metadata is never temporarily exposed, and omits restricted providers
- * completely once a filter is active.
- *
- * Strictly GTK/Gio only — never imports Shell runtime modules.
- *
- * @param {object} lumonSettings Gio.Settings instance for Lumon.
- * @param {{parentalControls?: ParentalControlsClient|null, providerDirs?: string[]|null, lookupAppInfo?: Function|null}} [options={}]
- * @returns {{all: Array<object>, activeIds: string[], status: string}}
+ * @param {object} [options={}]
+ * @param {ParentalControlsClient|null} [options.parentalControls=null]
+ * @param {string[]|null} [options.providerDirs=null]
+ * @param {Function} [options.lookupAppInfo]
+ * @returns {Array<object>}
  */
-export function discoverRemoteProviders(
-    lumonSettings,
-    {
-        parentalControls = null,
-        providerDirs = null,
-        lookupAppInfo = desktopId => GioUnix.DesktopAppInfo.new(desktopId),
-    } = {},
-) {
-    const status = parentalControls ? parentalControls.status : 'unavailable';
-    if (status === 'pending' || status === 'error')
-        return {all: [], activeIds: [], status};
-
+export function scanRemoteProviders({
+    parentalControls = null,
+    providerDirs = null,
+    lookupAppInfo = desktopId => GioUnix.DesktopAppInfo.new(desktopId),
+} = {}) {
     const seenObjectPaths = new Set();
     const seenIds = new Set();
     const discovered = [];
@@ -422,6 +410,10 @@ export function discoverRemoteProviders(
                     continue;
 
                 try {
+                    const busName = keyfile.get_string(KEY_FILE_GROUP, 'BusName').trim();
+                    if (!busName)
+                        continue;
+
                     const objectPath = keyfile.get_string(KEY_FILE_GROUP, 'ObjectPath');
                     if (seenObjectPaths.has(objectPath))
                         continue;
@@ -468,6 +460,41 @@ export function discoverRemoteProviders(
             }
         }
     }
+
+    return discovered;
+}
+
+/**
+ * Discovers installed GNOME Shell search providers strictly read-only,
+ * mirroring GNOME Shell 51's ui/remoteSearch.js discovery rules.
+ *
+ * When a `parentalControls` client is provided, returns an empty result list
+ * while pending or on verification errors so potentially restricted provider
+ * metadata is never temporarily exposed, and omits restricted providers
+ * completely once a filter is active.
+ *
+ * Strictly GTK/Gio only — never imports Shell runtime modules.
+ *
+ * @param {object} lumonSettings Gio.Settings instance for Lumon.
+ * @param {{parentalControls?: ParentalControlsClient|null, providerDirs?: string[]|null, lookupAppInfo?: Function|null, scannedProviders?: Array<object>|null}} [options={}]
+ * @returns {{all: Array<object>, activeIds: string[], status: string}}
+ */
+export function discoverRemoteProviders(
+    lumonSettings,
+    {
+        parentalControls = null,
+        providerDirs = null,
+        lookupAppInfo = desktopId => GioUnix.DesktopAppInfo.new(desktopId),
+        scannedProviders = null,
+    } = {},
+) {
+    const status = parentalControls ? parentalControls.status : 'unavailable';
+    if (status === 'pending' || status === 'error')
+        return {all: [], activeIds: [], status};
+
+    const discovered = Array.isArray(scannedProviders)
+        ? scannedProviders
+        : scanRemoteProviders({parentalControls, providerDirs, lookupAppInfo});
 
     let gnomeSettings = {
         disableExternal: false,

@@ -1,5 +1,6 @@
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
@@ -14,6 +15,7 @@ import {PREFIX_LIST} from '../search/queryParser.js';
 import {
     ParentalControlsClient,
     discoverRemoteProviders,
+    scanRemoteProviders,
     watchProviderSources,
 } from './providerDiscovery.js';
 import {createProviderRow} from './providerRow.js';
@@ -49,18 +51,70 @@ function bindIntSpinRow(settings, key, row, signalCleanups) {
     });
 }
 
-function openGnomeSearchSettings() {
-    const binary = GLib.find_program_in_path('gnome-control-center');
-    if (!binary)
-        return false;
+function openGnomeSearchSettings(window, onFailure) {
+    const launchSubprocessFallback = () => {
+        const binary = GLib.find_program_in_path('gnome-control-center');
+        if (!binary) {
+            onFailure();
+            return;
+        }
 
+        let proc;
+        try {
+            proc = Gio.Subprocess.new([binary, 'search'], Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            console.warn(`[Lumon] Failed to open GNOME Search Settings: ${e}`);
+            onFailure();
+            return;
+        }
+
+        proc.wait_check_async(null, (source, res) => {
+            try {
+                source.wait_check_finish(res);
+            } catch (e) {
+                console.warn(`[Lumon] GNOME Search Settings exited with an error: ${e}`);
+                onFailure();
+            }
+        });
+    };
+
+    const platformData = {};
     try {
-        Gio.Subprocess.new([binary, 'search'], Gio.SubprocessFlags.NONE);
-        return true;
-    } catch (e) {
-        console.warn(`[Lumon] Failed to open GNOME Search Settings: ${e}`);
-        return false;
+        const appInfo = GioUnix.DesktopAppInfo.new('org.gnome.Settings.desktop');
+        const context = window?.get_display?.()?.get_app_launch_context?.();
+        const token = appInfo && context ? context.get_startup_notify_id(appInfo, []) : null;
+        if (token)
+            platformData['activation-token'] = new GLib.Variant('s', token);
+    } catch {
+        // Proceed without activation token if unavailable.
     }
+
+    const panelVariant = new GLib.Variant('v', new GLib.Variant('(sav)', ['search', []]));
+    const params = new GLib.Variant('(sava{sv})', [
+        'launch-panel',
+        [panelVariant],
+        platformData,
+    ]);
+
+    Gio.DBus.session.call(
+        'org.gnome.Settings',
+        '/org/gnome/Settings',
+        'org.freedesktop.Application',
+        'ActivateAction',
+        params,
+        null,
+        Gio.DBusCallFlags.NONE,
+        -1,
+        null,
+        (conn, res) => {
+            try {
+                conn.call_finish(res);
+            } catch (e) {
+                console.warn(`[Lumon] D-Bus launch of GNOME Search Settings failed: ${e}`);
+                launchSubprocessFallback();
+            }
+        },
+    );
 }
 
 /**
@@ -78,11 +132,13 @@ export function createSearchPage({settings, window, gettext: _}) {
     let providerRows = [];
     let providerCleanups = [];
     let currentPlan = {all: [], activeIds: [], status: 'pending'};
-    let pendingFocusProviderId = null;
+    let cachedScan = null;
+    let pendingFocusTarget = null;
     let destroyed = false;
 
     const parentalControls = new ParentalControlsClient({
         onChanged: () => {
+            cachedScan = null;
             if (!destroyed)
                 rebuildProviders();
         },
@@ -110,7 +166,10 @@ export function createSearchPage({settings, window, gettext: _}) {
     );
     searchSettingsGroup.add(followRow);
 
-    const hasControlCenter = Boolean(GLib.find_program_in_path('gnome-control-center'));
+    const hasControlCenter = Boolean(
+        GLib.find_program_in_path('gnome-control-center') ||
+        GioUnix.DesktopAppInfo.new('org.gnome.Settings.desktop'),
+    );
     const openGnomeRow = new Adw.ActionRow({
         title: _('GNOME Search Settings'),
         activatable: hasControlCenter,
@@ -122,12 +181,14 @@ export function createSearchPage({settings, window, gettext: _}) {
     }));
     if (hasControlCenter) {
         const openId = openGnomeRow.connect('activated', () => {
-            if (!openGnomeSearchSettings() && typeof window?.add_toast === 'function') {
-                window.add_toast(new Adw.Toast({
-                    title: _('Could not open GNOME Settings'),
-                    timeout: 2,
-                }));
-            }
+            openGnomeSearchSettings(window, () => {
+                if (!destroyed && typeof window?.add_toast === 'function') {
+                    window.add_toast(new Adw.Toast({
+                        title: _('Could not open GNOME Settings'),
+                        timeout: 2,
+                    }));
+                }
+            });
         });
         signalCleanups.push(() => openGnomeRow.disconnect(openId));
     }
@@ -199,11 +260,20 @@ export function createSearchPage({settings, window, gettext: _}) {
         externalGroup.set_visible(!followGnome);
 
         if (followGnome) {
-            pendingFocusProviderId = null;
+            pendingFocusTarget = null;
             return;
         }
 
-        currentPlan = discoverRemoteProviders(settings, {parentalControls});
+        if (parentalControls.status !== 'pending' &&
+            parentalControls.status !== 'error' &&
+            cachedScan === null) {
+            cachedScan = scanRemoteProviders({parentalControls});
+        }
+
+        currentPlan = discoverRemoteProviders(settings, {
+            parentalControls,
+            scannedProviders: cachedScan,
+        });
         const list = currentPlan.all;
 
         if (currentPlan.status === 'pending') {
@@ -213,7 +283,7 @@ export function createSearchPage({settings, window, gettext: _}) {
             });
             externalGroup.add(loadingRow);
             providerRows.push(loadingRow);
-            pendingFocusProviderId = null;
+            pendingFocusTarget = null;
             return;
         }
 
@@ -225,7 +295,7 @@ export function createSearchPage({settings, window, gettext: _}) {
             });
             externalGroup.add(unavailableRow);
             providerRows.push(unavailableRow);
-            pendingFocusProviderId = null;
+            pendingFocusTarget = null;
             return;
         }
 
@@ -236,13 +306,14 @@ export function createSearchPage({settings, window, gettext: _}) {
             });
             externalGroup.add(emptyRow);
             providerRows.push(emptyRow);
-            pendingFocusProviderId = null;
+            pendingFocusTarget = null;
             return;
         }
 
         const visibleIds = list.map(p => p.id);
 
         const handleToggle = (providerId, shouldEnable) => {
+            pendingFocusTarget = {id: providerId, widget: 'toggle'};
             const next = toggleDisabledProvider(
                 settings.get_strv('disabled-providers'),
                 providerId,
@@ -262,8 +333,19 @@ export function createSearchPage({settings, window, gettext: _}) {
                 return;
             }
 
-            if (preserveFocus)
-                pendingFocusProviderId = list[fromIndex].id;
+            const movedProvider = list[fromIndex];
+            if (preserveFocus) {
+                pendingFocusTarget = {id: movedProvider.id, widget: 'row'};
+                if (typeof window?.announce === 'function') {
+                    window.announce(
+                        _('Moved %s to position %d of %d')
+                            .replace('%s', movedProvider.name)
+                            .replace('%d', String(toIndex + 1))
+                            .replace('%d', String(list.length)),
+                        Gtk.AccessibleAnnouncementPriority.MEDIUM,
+                    );
+                }
+            }
 
             const nextOrder = reorderProviderList(
                 visibleIds,
@@ -282,13 +364,13 @@ export function createSearchPage({settings, window, gettext: _}) {
             handleMove(fromIndex, toIndex, {preserveFocus: false});
         };
 
-        let rowToFocus = null;
+        let widgetToFocus = null;
         for (let i = 0; i < list.length; i++) {
             const provider = list[i];
             const upTarget = computeReorderTarget(list, i, -1);
             const downTarget = computeReorderTarget(list, i, 1);
 
-            const {row, cleanup} = createProviderRow({
+            const {row, toggle, cleanup} = createProviderRow({
                 provider,
                 index: i,
                 upTarget,
@@ -303,13 +385,13 @@ export function createSearchPage({settings, window, gettext: _}) {
             providerRows.push(row);
             providerCleanups.push(cleanup);
 
-            if (pendingFocusProviderId && provider.id === pendingFocusProviderId)
-                rowToFocus = row;
+            if (pendingFocusTarget && provider.id === pendingFocusTarget.id)
+                widgetToFocus = pendingFocusTarget.widget === 'toggle' ? toggle : row;
         }
 
-        if (rowToFocus) {
-            pendingFocusProviderId = null;
-            rowToFocus.grab_focus();
+        if (widgetToFocus) {
+            pendingFocusTarget = null;
+            widgetToFocus.grab_focus();
         }
     };
 
@@ -318,7 +400,10 @@ export function createSearchPage({settings, window, gettext: _}) {
         signalCleanups.push(() => settings.disconnect(id));
     }
 
-    const stopWatching = watchProviderSources(rebuildProviders);
+    const stopWatching = watchProviderSources(() => {
+        cachedScan = null;
+        rebuildProviders();
+    });
     signalCleanups.push(() => {
         destroyed = true;
         parentalControls.destroy();

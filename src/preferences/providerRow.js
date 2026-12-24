@@ -241,5 +241,5 @@ export function createProviderRow({
         cleanups.length = 0;
     };
 
-    return {row, cleanup, popover};
+    return {row, toggle, cleanup, popover};
 }
