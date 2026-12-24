@@ -657,6 +657,171 @@ async function main() {
         pc.destroy();
     });
 
+    await runTest('PresentationController handles first search, empty completion, and handover-to-results', () => {
+        const clock = makeFakeClock();
+        const snapshots = [];
+        const pc = new PresentationController({
+            handoverTimeoutMs: 200,
+            shrinkHoldMs: 120,
+            now: clock.now,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onPresent: snap => snapshots.push(snap),
+        });
+
+        // Empty input -> first search with no immediate results stays idle briefly.
+        pc.onSearchUpdate({query: 'z', querySeq: 1, items: [], isNewQuery: true, isPending: true});
+        assertEqual(snapshots.length, 0, 'should not flash Searching… immediately on first search');
+        assertEqual(pc.mode, 'idle');
+
+        // Immediate app result cancels pending idle timer and expands right away.
+        const firefox = makeItem('applications', 'firefox.desktop', 'Firefox');
+        pc.onSearchUpdate({query: 'f', querySeq: 2, items: [firefox], isNewQuery: true, isPending: true});
+        assertEqual(snapshots[snapshots.length - 1].mode, 'results');
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 1);
+        assertEqual(clock.pendingCount(), 0, 'handover timer cancelled on results');
+
+        // 8 results -> 0 pending -> 3 final results within handover window (zero empty frame).
+        const eight = Array.from({length: 8}, (_, i) => makeItem('applications', `a${i}.desktop`, `A${i}`));
+        pc.onSearchUpdate({query: 'a', querySeq: 3, items: eight, isNewQuery: true, isPending: false});
+        pc.onSearchUpdate({query: 'kon', querySeq: 4, items: [], isNewQuery: true, isPending: true});
+        assertEqual(snapshots[snapshots.length - 1].mode, 'handover');
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 8);
+        clock.advanceBy(80);
+        const three = [
+            makeItem('nautilus', 'k1', 'Konrad 1'),
+            makeItem('nautilus', 'k2', 'Konrad 2'),
+            makeItem('nautilus', 'k3', 'Konrad 3'),
+        ];
+        pc.onSearchUpdate({query: 'kon', querySeq: 4, items: three, isNewQuery: false, isPending: false});
+        assertEqual(snapshots[snapshots.length - 1].mode, 'results');
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 3);
+        assertEqual(clock.pendingCount(), 0);
+
+        // Completed search without results transitions to compact 'no-results', never 'idle'.
+        pc.onSearchUpdate({query: 'zzzzz', querySeq: 5, items: [], isNewQuery: true, isPending: false});
+        assertEqual(snapshots[snapshots.length - 1].mode, 'no-results');
+        assertEqual(snapshots[snapshots.length - 1].statusText, 'No results');
+        assertEqual(snapshots[snapshots.length - 1].actionableItems.length, 0);
+
+        // Invariant: never emit empty displayItems while in 'results' or 'handover',
+        // and never transition back to 'idle' during non-empty queries.
+        for (const snap of snapshots) {
+            if (snap.mode === 'results' || snap.mode === 'handover')
+                assert(snap.displayItems.length > 0, `${snap.mode} must never have empty displayItems`);
+            assert(snap.mode !== 'idle', 'non-empty search must never emit idle');
+        }
+        pc.destroy();
+    });
+
+    await runTest('PresentationController clears handover immediately, prunes disabled providers, and respects shrink deadline', () => {
+        const clock = makeFakeClock();
+        const snapshots = [];
+        const pc = new PresentationController({
+            handoverTimeoutMs: 200,
+            shrinkHoldMs: 120,
+            now: clock.now,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onPresent: snap => snapshots.push(snap),
+        });
+
+        // 8 -> 1 (same top key) with prolonged pending provider settles at shrink deadline (120ms, not 2500ms).
+        const eight = Array.from({length: 8}, (_, i) => makeItem('applications', `a${i}.desktop`, `A${i}`));
+        pc.onSearchUpdate({query: 'f', querySeq: 1, items: eight, isNewQuery: true, isPending: false});
+        pc.onSearchUpdate({query: 'fi', querySeq: 2, items: [eight[0]], isNewQuery: true, isPending: true});
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 8);
+        clock.advanceBy(120);
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 1,
+            'shrink-hold must settle at 120ms even while provider stays pending');
+
+        // Disabled provider during handover immediately disappears from retained snapshot.
+        const remote = makeItem('settings', 'bluetooth', 'Bluetooth');
+        pc.onSearchUpdate({query: 'bl', querySeq: 3, items: [remote], isNewQuery: true, isPending: false});
+        pc.onSearchUpdate({query: 'zz', querySeq: 4, items: [], isNewQuery: true, isPending: true});
+        assertEqual(snapshots[snapshots.length - 1].mode, 'handover');
+        pc.onProvidersChanged(['applications']);
+        assertEqual(snapshots[snapshots.length - 1].mode, 'pending',
+            'removing the only retained provider during handover must switch to compact pending');
+        assertEqual(snapshots[snapshots.length - 1].displayItems.length, 0);
+
+        // Clearing input during handover cancels timer and transitions to idle.
+        pc.onSearchUpdate({query: 'f', querySeq: 5, items: eight, isNewQuery: true, isPending: false});
+        pc.onSearchUpdate({query: 'q', querySeq: 6, items: [], isNewQuery: true, isPending: true});
+        assertEqual(snapshots[snapshots.length - 1].mode, 'handover');
+        pc.onCleared();
+        assertEqual(snapshots[snapshots.length - 1].mode, 'idle');
+        assertEqual(clock.pendingCount(), 0, 'clearing must cancel all pending timers');
+
+        // Reset / destroy prevents delayed callbacks.
+        pc.onSearchUpdate({query: 'f', querySeq: 7, items: eight, isNewQuery: true, isPending: false});
+        pc.onSearchUpdate({query: 'q', querySeq: 8, items: [], isNewQuery: true, isPending: true});
+        const countBeforeReset = snapshots.length;
+        pc.reset();
+        clock.advanceBy(500);
+        assertEqual(snapshots.length, countBeforeReset, 'reset must cancel pending handover callbacks');
+
+        pc.onSearchUpdate({query: 'x', querySeq: 9, items: [], isNewQuery: true, isPending: true});
+        const countBeforeDestroy = snapshots.length;
+        pc.destroy();
+        clock.advanceBy(500);
+        assertEqual(snapshots.length, countBeforeDestroy, 'destroy must prevent delayed callbacks');
+    });
+
+    await runTest('PresentationController rejects stale handover activation and refreshes reused item callbacks', () => {
+        const clock = makeFakeClock();
+        let lastSnap = null;
+        const pc = new PresentationController({
+            handoverTimeoutMs: 200,
+            shrinkHoldMs: 120,
+            now: clock.now,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onPresent: snap => {
+                lastSnap = snap;
+            },
+        });
+
+        let activated = null;
+        const itemQ1 = {
+            ...makeItem('applications', 'firefox.desktop', 'Firefox'),
+            querySeq: 1,
+            activate: () => {
+                activated = 'q1';
+            },
+        };
+        pc.onSearchUpdate({query: 'f', querySeq: 1, items: [itemQ1], isNewQuery: true, isPending: false});
+
+        // Enter during handover must not activate retained item.
+        pc.onSearchUpdate({query: 'z', querySeq: 2, items: [], isNewQuery: true, isPending: true});
+        assertEqual(lastSnap.mode, 'handover');
+        assertEqual(lastSnap.actionableItems.length, 0);
+        const handoverAttempt = executeActivation({
+            item: lastSnap.actionableItems[0] ?? null,
+            isOpen: true,
+            expectedQuerySeq: 2,
+        });
+        assertEqual(handoverAttempt, false, 'handover must block activation');
+
+        // Reusing same identity in query 3 updates activation callback & querySeq.
+        const itemQ3 = {
+            ...makeItem('applications', 'firefox.desktop', 'Firefox'),
+            querySeq: 3,
+            activate: () => {
+                activated = 'q3';
+            },
+        };
+        pc.onSearchUpdate({query: 'fi', querySeq: 3, items: [itemQ3], isNewQuery: true, isPending: true});
+        const localAttempt = executeActivation({
+            item: lastSnap.actionableItems[0],
+            isOpen: true,
+            expectedQuerySeq: 3,
+        });
+        assert(localAttempt, 'current-query local result must activate while remote is pending');
+        assertEqual(activated, 'q3', 'reused identity must invoke latest query callback');
+        pc.destroy();
+    });
+
     await runTest('executeActivation activates default and manual selections after closing', () => {
         const order = [];
         let isOpen = true;

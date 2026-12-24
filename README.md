@@ -42,15 +42,18 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
   - Keeps scroll position stable across incremental updates.
 - **Progressive asynchronous search controller** ([searchController.js](src/search/searchController.js)):
   - Local application search runs immediately with zero debounce and publishes right away.
-  - Remote D-Bus providers share a lightweight `75ms` debounce (`GLib.timeout_add`) and a bounded `40ms` aggregation window (`GLib.timeout_add`) to coalesce closely spaced provider completions while flushing immediately once all providers settle.
+  - Remote D-Bus providers share a lightweight `75ms` debounce (`GLib.timeout_add`) and a bounded `35ms` aggregation window (`GLib.timeout_add`) to coalesce closely spaced provider completions while flushing immediately once all providers settle.
   - Duplicate identical result snapshots are suppressed.
   - Per-provider result buckets maintain deterministic ordering (`applications` first, then GNOME's configured `sort-order`) regardless of arrival order.
   - Per-provider `Gio.Cancellable`, query sequence checks, provider-instance identity checks (safe across `ProviderRegistry` reloads with unchanged provider IDs), and subsearch tracking using full unclipped ID lists.
   - Avoids flashing `"No results"` or collapsing height while remote providers are still pending.
-- **Asymmetric height stabilization & handover states** ([layoutStabilizer.js](src/search/layoutStabilizer.js), [resultList.js](src/resultList.js)):
+- **Explicit presentation controller & stable geometry** ([presentationController.js](src/search/presentationController.js), [resultList.js](src/resultList.js)):
+  - Separates asynchronous search state from visible presentation across explicit modes: `idle`, `results`, `handover`, `pending`, and `no-results`.
   - Expansions apply immediately (`155ms` `EASE_OUT_CUBIC`).
-  - Contractions while providers are pending are deferred within a bounded `120ms` deadline (`135ms` `EASE_OUT_CUBIC` when applied), cancelled immediately if more results arrive, and applied promptly once providers settle.
-  - When a new query has zero local results while remote providers are still running, previous rows become immediately non-interactive (cannot be selected, clicked, or activated via Enter) for a short `120ms` handover before settling to a compact pending state rather than leaving a large empty panel.
+  - When a pending refinement matches the same top result with fewer rows, a bounded `120ms` shrink-hold retains the non-interactive tail briefly so rapid updates do not shrink-and-re-expand. When contracting, outgoing rows remain clipped behind `ResultList.actor`'s rising `clip_to_allocation` edge during the `135ms` ease instead of exposing an empty void.
+  - When a new query has zero local results while remote providers are still running on an already-expanded runner, previous rows remain non-interactive during a bounded `200ms` handover before transitioning smoothly to a compact single-row `Searching…` state (or `No results` once settled).
+  - Explicitly clearing the input collapses smoothly back to the entry-only `idle` geometry; non-empty searches never collapse to `0px`.
+  - Disabled/replaced providers are immediately pruned from any retained handover or shrink-hold snapshot.
   - Manual selection pushed out of view by higher-priority results is scrolled smoothly into view (`120ms` `EASE_OUT_CUBIC`).
 - **Dynamic GNOME search provider discovery** ([providerRegistry.js](src/search/providerRegistry.js), [remoteSearchProvider.js](src/search/remoteSearchProvider.js)):
   - Reuses `RemoteSearch.loadRemoteSearchProviders(searchSettings)` from GNOME Shell 51 without hardcoding provider lists.
@@ -85,7 +88,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
     └── search/
         ├── activation.js                                 # Query-validated single-shot activation guard
         ├── appSearchProvider.js                          # GNOME 51 AppSearchProvider adapter
-        ├── layoutStabilizer.js                           # Asymmetric height stabilization timer
+        ├── presentationController.js                     # Explicit presentation state machine
         ├── providerRegistry.js                           # Dynamic GNOME search provider registry
         ├── reconciler.js                                 # Pure key/reconcile/selection helpers
         ├── remoteSearchProvider.js                       # RemoteSearchProvider wrapper & timeouts
