@@ -1,11 +1,24 @@
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {
+    findShortcutConflict,
+    matchesDefaultShortcut,
+    normalizeAccelerator,
+    validateShortcutInput,
+} from '../src/preferences/shortcutUtils.js';
 import {executeActivation} from '../src/search/activation.js';
 import {PresentationController} from '../src/search/presentationController.js';
 import {
     SCROLLBAR_INACTIVITY_MS,
     ScrollbarVisibilityController,
 } from '../src/search/scrollbarController.js';
+import {
+    DEFAULT_MAX_VISIBLE_RESULTS,
+    clampVisibleResults,
+    computeScrollTarget,
+    computeViewportHeight,
+} from '../src/search/viewportMath.js';
 import {
     dedupeItemsByKey,
     makeResultKey,
@@ -1196,6 +1209,118 @@ async function main() {
         sc.destroy();
         clock.advanceBy(2000);
         assertEqual(events.length, countBeforeDestroy, 'destroyed controller must not emit');
+    });
+
+    await runTest('viewportMath clamps visible count, computes 3/5/8/12 row heights, and handles scroll clamping', () => {
+        assertEqual(DEFAULT_MAX_VISIBLE_RESULTS, 5, 'default max visible results must be 5');
+        assertEqual(clampVisibleResults(1), 3, 'values below min clamp to 3');
+        assertEqual(clampVisibleResults(50), 12, 'values above max clamp to 12');
+        assertEqual(clampVisibleResults(NaN), 5, 'invalid values fall back to default 5');
+
+        const heightsWithDesc = Array.from({length: 12}, () => 52);
+        const heightsCompact = Array.from({length: 12}, () => 40);
+
+        assertEqual(computeViewportHeight({rowHeights: heightsWithDesc, maxVisibleRows: 3, spacing: 2}), 160);
+        assertEqual(computeViewportHeight({rowHeights: heightsWithDesc, maxVisibleRows: 5, spacing: 2}), 268);
+        assertEqual(computeViewportHeight({rowHeights: heightsWithDesc, maxVisibleRows: 8, spacing: 2}), 430);
+        assertEqual(computeViewportHeight({rowHeights: heightsWithDesc, maxVisibleRows: 12, spacing: 2}), 646);
+
+        // Work-area constraint overrides configured row count.
+        assertEqual(
+            computeViewportHeight({rowHeights: heightsWithDesc, maxVisibleRows: 12, spacing: 2, maxAvailableHeight: 300}),
+            300,
+            'work area height must override maxVisibleRows',
+        );
+
+        // Hiding descriptions yields a more compact viewport.
+        assert(
+            computeViewportHeight({rowHeights: heightsCompact, maxVisibleRows: 5, spacing: 2}) <
+                computeViewportHeight({rowHeights: heightsWithDesc, maxVisibleRows: 5, spacing: 2}),
+            'compact rows must yield smaller viewport height',
+        );
+
+        // Scroll clamping keeps selected row visible when viewport shrinks from 8 to 5 rows.
+        assertEqual(computeScrollTarget({current: 0, pageSize: 268, upper: 646, itemTop: 320, itemBottom: 372}), 104);
+        assertEqual(computeScrollTarget({current: 104, pageSize: 268, upper: 646, itemTop: 150, itemBottom: 202}), null);
+        assertEqual(computeScrollTarget({current: 400, pageSize: 268, upper: 430, itemTop: 0, itemBottom: 52}), 0);
+    });
+
+    await runTest('PresentationController visible limit does not truncate actionable results', () => {
+        const snapshots = [];
+        const pc = new PresentationController({
+            maxVisibleRows: 5,
+            onPresent: snap => snapshots.push(snap),
+        });
+
+        const ten = Array.from({length: 10}, (_, i) => makeItem('applications', `app${i}.desktop`, `App ${i}`));
+        pc.onSearchUpdate({query: 'app', querySeq: 1, items: ten, isNewQuery: true, isPending: false});
+
+        const snap = snapshots[snapshots.length - 1];
+        assertEqual(snap.actionableItems.length, 10, 'all 10 results must remain actionable');
+        assertEqual(snap.displayItems.length, 10, 'all 10 results remain scrollable');
+        pc.destroy();
+    });
+
+    await runTest('GSettings schema exposes all 11 keys with Phase 4.0 defaults on isolated backend', () => {
+        const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
+        const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            Gio.SettingsSchemaSource.get_default(),
+            false,
+        );
+        const schema = schemaSource.lookup('org.gnome.shell.extensions.lumon', false);
+        assert(schema !== null, 'compiled Lumon schema must load');
+
+        const backend = Gio.memory_settings_backend_new();
+        const settings = new Gio.Settings({settings_schema: schema, backend});
+
+        assertEqual(schema.list_keys().length, 11, 'schema must contain 11 keys');
+        assertEqual(settings.get_strv('toggle-shortcut'), ['<Super>f']);
+        assertEqual(settings.get_int('width'), 640);
+        assertEqual(settings.get_int('max-visible-results'), 5);
+        assertEqual(settings.get_boolean('show-result-descriptions'), true);
+        assertEqual(settings.get_boolean('close-on-outside-click'), true);
+
+        // Shortcut default matching and reset on isolated backend.
+        assertEqual(matchesDefaultShortcut(settings, 'toggle-shortcut'), true);
+        settings.set_strv('toggle-shortcut', ['<Alt>space']);
+        assertEqual(matchesDefaultShortcut(settings, 'toggle-shortcut'), false);
+        settings.reset('toggle-shortcut');
+        assertEqual(settings.get_strv('toggle-shortcut'), ['<Super>f']);
+        assertEqual(matchesDefaultShortcut(settings, 'toggle-shortcut'), true);
+
+        // Listener cleanup check.
+        let calls = 0;
+        const id = settings.connect('changed::close-on-outside-click', () => {
+            calls++;
+        });
+        settings.set_boolean('close-on-outside-click', false);
+        assertEqual(calls, 1);
+        settings.disconnect(id);
+        settings.set_boolean('close-on-outside-click', true);
+        assertEqual(calls, 1, 'disconnected settings listener must not fire');
+    });
+
+    await runTest('shortcutUtils normalizes aliases and validates safe shortcut inputs', () => {
+        assertEqual(normalizeAccelerator('<Primary><Mod1>space'), '<Control><Alt>space');
+        assertEqual(normalizeAccelerator('<Mod4>F'), '<Super>f');
+
+        // Bare Escape cancels recording.
+        assertEqual(validateShortcutInput({keyval: 0xff1b, modifiers: 0, accelerator: 'Escape', isValidAccel: true}).action, 'cancel');
+
+        // Modifier-only rejected.
+        assertEqual(validateShortcutInput({keyval: 0xffeb, modifiers: 1 << 26, accelerator: '', isValidAccel: false}).valid, false);
+
+        // Bare printable and Shift-only printable keys rejected.
+        assertEqual(validateShortcutInput({keyval: 0x0061, modifiers: 0, accelerator: 'a', isValidAccel: false}).reason, 'needs-modifier');
+        assertEqual(validateShortcutInput({keyval: 0x0041, modifiers: 1 << 0, accelerator: '<Shift>a', isValidAccel: false}).reason, 'needs-modifier');
+
+        // Function key and Super/Control combinations accepted.
+        assertEqual(validateShortcutInput({keyval: 0xffc1, modifiers: 0, accelerator: 'F4', isValidAccel: true}).valid, true);
+        assertEqual(validateShortcutInput({keyval: 0x0066, modifiers: 1 << 26, accelerator: '<Super>f', isValidAccel: true}).valid, true);
+
+        // Conflict lookup with empty schema list returns null safely.
+        assertEqual(findShortcutConflict('<Super>f', {schemaIds: []}), null);
     });
 }
 

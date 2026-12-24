@@ -6,7 +6,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 - **GSettings schema:** `org.gnome.shell.extensions.lumon`
 - **Target environment:** Fedora 45, GNOME Shell 51.2, Wayland, Yaru-dark
 
-## Current Capabilities (Phase 1 – Phase 3)
+## Current Capabilities (Phase 1 – Phase 4.0)
 
 ### Phase 1 — Native Runner Overlay
 - Extension lifecycle (`enable()` / `disable()`) with complete cleanup of actors, signals, keybindings, transitions, cancellables, timers, and modal grabs.
@@ -62,7 +62,17 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
   - Supports installed SearchProvider2 providers automatically (Settings, Files/Nautilus via LocalSearch, Calculator with `clipboardText` copy on activation, Calendar, Contacts, Characters, Software, Boxes, Clocks, Seahorse, Firefox, and others when enabled).
   - Bounded `2500ms` per-provider timeout, error isolation, icon fallbacks, and single-line plain-text metadata sanitization.
 
+### Phase 4.0 — Native Preferences & General Settings
+- Native GTK4 / Libadwaita preferences window (`prefs.js`) strictly separated from the GNOME Shell process via GSettings.
+- Accessible via `gnome-extensions prefs lumon@jhakuzi` or Extension Manager, with immediate-apply behavior and system light/dark appearance support.
+- **General** page groups:
+  - **Keyboard:** `Keyboard Shortcut` row (`toggle-shortcut`, default `Super + F`) with native modal `Adw.Dialog` recorder (`Set Shortcut`), inline validation, best-effort GNOME shortcut conflict detection, multi-binding notice, and `edit-undo-symbolic` reset button.
+  - **Appearance:** `Runner Width` (`width`, default `640`, UI range `400–1200`), `Maximum Visible Results` (`max-visible-results`, default `5`, range `3–12` — viewport height only, never truncates search results), and `Show Result Descriptions` (`show-result-descriptions`, default `true` — updates rows in place while keeping accessible metadata).
+  - **Behavior:** `Close When Clicking Outside` (`close-on-outside-click`, default `true`; Escape, shortcut toggle, activation, lock screen, and grab revocation always continue to dismiss Lumon).
+
 ## Known Limitations & Requirements
+
+- Shortcut conflict detection inspects standard installed GNOME keybinding schemas (`org.gnome.desktop.wm.keybindings`, `org.gnome.shell.keybindings`, `org.gnome.mutter.keybindings`, `org.gnome.mutter.wayland.keybindings`, `org.gnome.settings-daemon.plugins.media-keys`). It cannot detect every third-party application or compositor shortcut under Wayland.
 
 - File and folder search uses GNOME Files / Nautilus's existing SearchProvider2 interface, which relies on GNOME's LocalSearch index and configured indexed locations. Lumon does not run a custom indexer or modify indexing settings.
 - Calculator results rely on GNOME Calculator's provider; Lumon does not evaluate expressions locally. `clipboardText` is copied to the clipboard only when the user activates the matching result.
@@ -74,11 +84,12 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 ```text
 .
 ├── extension.js                                          # Extension lifecycle and wiring
+├── prefs.js                                              # GTK4/Libadwaita preferences entry point
 ├── metadata.json                                         # GNOME Shell 51 metadata
 ├── stylesheet.css                                        # Minimal native theme overrides
 ├── Makefile                                              # Build, test, check, pack, install helpers
 ├── schemas/
-│   └── org.gnome.shell.extensions.lumon.gschema.xml      # GSettings schema
+│   └── org.gnome.shell.extensions.lumon.gschema.xml      # GSettings schema (11 keys)
 ├── tests/
 │   └── run_tests.js                                      # Automated GJS ESM tests (not packaged)
 └── src/
@@ -86,6 +97,10 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
     ├── overlay.js                                        # St overlay, modal grab, layout, keys
     ├── positioning.js                                    # Monitor/work-area geometry & clamping
     ├── resultList.js                                     # Keyed reconciliation, scroll, transitions
+    ├── preferences/
+    │   ├── generalPage.js                                # Native General preferences page
+    │   ├── shortcutDialog.js                             # Modal Adw.Dialog shortcut recorder
+    │   └── shortcutUtils.js                              # Shortcut normalization, validation, conflicts
     └── search/
         ├── activation.js                                 # Query-validated single-shot activation guard
         ├── appSearchProvider.js                          # GNOME 51 AppSearchProvider adapter
@@ -94,7 +109,8 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
         ├── reconciler.js                                 # Pure key/reconcile/selection helpers
         ├── remoteSearchProvider.js                       # RemoteSearchProvider wrapper & timeouts
         ├── scrollbarController.js                        # Interaction-driven scrollbar visibility
-        └── searchController.js                           # Progressive async search coordinator
+        ├── searchController.js                           # Progressive async search coordinator
+        └── viewportMath.js                               # Pure viewport height & scroll math
 ```
 
 ## Build, Test, Install, and Manage
@@ -124,13 +140,28 @@ make uninstall
 make clean
 ```
 
-## GSettings Configuration
+## Preferences & GSettings
+
+Open the native preferences window:
+
+```bash
+gnome-extensions prefs lumon@jhakuzi
+```
+
+Or inspect and update keys via GSettings:
 
 ```bash
 SCHEMA_DIR="$HOME/.local/share/gnome-shell/extensions/lumon@jhakuzi/schemas"
 
 # Inspect all Lumon keys
 gsettings --schemadir "$SCHEMA_DIR" list-recursively org.gnome.shell.extensions.lumon
+
+# General settings examples
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon toggle-shortcut "['<Super>f']"
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon width 640
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon max-visible-results 5
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon show-result-descriptions true
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon close-on-outside-click true
 
 # Inspect GNOME search provider settings respected by Lumon
 gsettings list-recursively org.gnome.desktop.search-providers
@@ -146,7 +177,7 @@ Lumon respects your existing `org.gnome.desktop.search-providers` settings (`dis
 | `Up` / `Down` | Move result selection (wraps around, keeps entry focused) |
 | `Enter` | Activate selected result (copies `clipboardText` when provided) |
 | `Escape` | Close Lumon and restore previous focus |
-| Mouse wheel | Scroll through results beyond 8 visible rows |
+| Mouse wheel | Scroll through results beyond the configured visible row count (default 5) |
 | Left click | Activate clicked result |
 | Click outside | Close Lumon |
 

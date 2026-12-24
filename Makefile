@@ -13,7 +13,7 @@ schemas:
 
 build: schemas
 
-test:
+test: schemas
 	gjs -m tests/run_tests.js
 
 check:
