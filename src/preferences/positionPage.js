@@ -340,7 +340,14 @@ export function createPositionPage({
         margin_bottom: 10,
         margin_start: 10,
         margin_end: 10,
+        accessible_role: Gtk.AccessibleRole.GROUP,
     });
+    // Anchor buttons represent physical screen corners/edges even in RTL locales.
+    grid.set_direction(Gtk.TextDirection.LTR);
+    grid.update_property(
+        [Gtk.AccessibleProperty.LABEL],
+        [_('Screen Anchor')],
+    );
 
     const anchorButtons = new Map();
     let firstButton = null;
@@ -353,6 +360,7 @@ export function createPositionPage({
             tooltip_text: _(meta.label),
             css_classes: ['flat'],
         });
+        button.set_direction(Gtk.TextDirection.LTR);
         button.update_property(
             [Gtk.AccessibleProperty.LABEL],
             [_(meta.label)],
@@ -368,7 +376,9 @@ export function createPositionPage({
             margin_bottom: 2,
             margin_start: 4,
             margin_end: 4,
+            accessible_role: Gtk.AccessibleRole.PRESENTATION,
         });
+        glyph.set_direction(Gtk.TextDirection.LTR);
         button.set_child(glyph);
 
         if (firstButton)
@@ -390,8 +400,19 @@ export function createPositionPage({
                     settings.set_string('position-preset', meta.id);
             }
         });
+        const clickedId = button.connect('clicked', () => {
+            // Clicking the already-active Top Center button exits legacy 'custom'.
+            if (!syncingAnchors &&
+                button.get_active() &&
+                settings.get_string('position-preset') === 'custom') {
+                settings.set_string('position-preset', meta.id);
+            }
+        });
 
-        signalCleanups.push(() => button.disconnect(toggledId));
+        signalCleanups.push(() => {
+            button.disconnect(toggledId);
+            button.disconnect(clickedId);
+        });
         anchorButtons.set(meta.id, button);
         grid.attach(button, meta.col, meta.row, 1, 1);
     }
@@ -400,6 +421,10 @@ export function createPositionPage({
         css_classes: ['dim-label', 'caption'],
         halign: Gtk.Align.CENTER,
     });
+    grid.update_relation(
+        [Gtk.AccessibleRelation.DESCRIBED_BY],
+        [Gtk.AccessibleList.new_from_list([anchorCaption])],
+    );
 
     monitorFrame.append(grid);
     anchorOuter.append(monitorFrame);
@@ -491,8 +516,26 @@ export function createPositionPage({
         const directionText = axes.expandDirection === 'up'
             ? _('Expands upward')
             : _('Expands downward');
-        anchorCaption.set_text(`${_(meta?.label ?? 'Top Center')} — ${directionText}`);
+        const labelText = _(meta?.label ?? 'Top Center');
+        anchorCaption.set_text(
+            axes.isLegacyCustom
+                ? `${labelText} (${_('Custom')}) — ${directionText}`
+                : `${labelText} — ${directionText}`,
+        );
         edgeDistanceRow.set_sensitive(axes.usesEdgeDistance);
+
+        // Reflect effective 0% margin for legacy 'custom' without overwriting GSettings.
+        const effectiveMargin = axes.isLegacyCustom
+            ? 0
+            : settings.get_int('top-margin-percent');
+        if (Math.round(edgeDistanceRow.get_value()) !== effectiveMargin) {
+            syncingEdge = true;
+            try {
+                edgeDistanceRow.set_value(effectiveMargin);
+            } finally {
+                syncingEdge = false;
+            }
+        }
     };
 
     const presetChangedId = settings.connect('changed::position-preset', syncAnchorControls);
@@ -601,7 +644,7 @@ export function createPositionPage({
     const resetRow = new Adw.ActionRow({
         title: _('Reset Position'),
         subtitle: _('Restore monitor, anchor, edge distance, and offsets to defaults'),
-        activatable: true,
+        activatable: false,
     });
     const resetButton = new Gtk.Button({
         icon_name: 'edit-undo-symbolic',
@@ -614,6 +657,7 @@ export function createPositionPage({
         [_('Reset Position')],
     );
     resetRow.add_suffix(resetButton);
+    resetRow.set_activatable_widget(resetButton);
 
     const updateResetSensitivity = () => {
         const sensitive = !isPositionDefault(settings);
@@ -625,10 +669,8 @@ export function createPositionPage({
     };
 
     const resetClickedId = resetButton.connect('clicked', performReset);
-    const resetRowActivatedId = resetRow.connect('activated', performReset);
     signalCleanups.push(() => {
         resetButton.disconnect(resetClickedId);
-        resetRow.disconnect(resetRowActivatedId);
     });
 
     for (const key of POSITION_SETTING_KEYS) {

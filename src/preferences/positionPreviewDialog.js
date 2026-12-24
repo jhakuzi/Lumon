@@ -79,7 +79,12 @@ export function presentPositionPreviewDialog({
         content_height: 224,
         hexpand: true,
         vexpand: true,
+        accessible_role: Gtk.AccessibleRole.IMG,
     });
+    drawingArea.update_property(
+        [Gtk.AccessibleProperty.LABEL],
+        [_('Monitor position preview')],
+    );
     canvasCard.append(drawingArea);
 
     const summaryLabel = new Gtk.Label({
@@ -87,6 +92,10 @@ export function presentPositionPreviewDialog({
         justify: Gtk.Justification.CENTER,
         css_classes: ['dim-label', 'caption'],
     });
+    drawingArea.update_relation(
+        [Gtk.AccessibleRelation.DESCRIBED_BY],
+        [Gtk.AccessibleList.new_from_list([summaryLabel])],
+    );
 
     content.append(canvasCard);
     content.append(summaryLabel);
@@ -107,12 +116,18 @@ export function presentPositionPreviewDialog({
         const mon = getEffectiveMonitor();
         const preset = settings.get_string('position-preset');
         const axes = getAnchorAxes(preset);
-        const anchorText = _(ANCHOR_LABELS[axes.anchor] ?? 'Top Center');
+        const baseAnchorText = _(ANCHOR_LABELS[axes.anchor] ?? 'Top Center');
+        const anchorText = axes.isLegacyCustom
+            ? `${baseAnchorText} (${_('Custom')})`
+            : baseAnchorText;
         const directionText = axes.expandDirection === 'up'
             ? _('Expands upward')
             : _('Expands downward');
+        const effectiveMargin = axes.isLegacyCustom
+            ? 0
+            : settings.get_int('top-margin-percent');
         const edgeText = axes.usesEdgeDistance
-            ? `${settings.get_int('top-margin-percent')}%`
+            ? `${effectiveMargin}%`
             : _('Centered');
         const widthPx = settings.get_int('width');
         const offsetX = settings.get_int('offset-x');

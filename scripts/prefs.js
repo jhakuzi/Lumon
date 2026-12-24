@@ -67,12 +67,15 @@ function buildWindow({app, settings, metadata, extensionDir}) {
     });
 
     const cleanups = [];
+    let firstPage = null;
     for (const buildPage of PAGE_BUILDERS) {
         const {page, cleanup} = buildPage({
             settings,
             window,
             gettext: text => text,
         });
+        if (!firstPage)
+            firstPage = page;
         window.add(page);
         if (typeof cleanup === 'function')
             cleanups.push(cleanup);
@@ -84,6 +87,7 @@ function buildWindow({app, settings, metadata, extensionDir}) {
         metadata,
         extensionDir,
         gettext: text => text,
+        fallbackPage: firstPage,
     });
     cleanups.push(cleanupMenu);
 

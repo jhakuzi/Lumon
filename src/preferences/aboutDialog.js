@@ -167,6 +167,7 @@ export function attachPreferencesMenu({
     metadata,
     extensionDir = null,
     gettext: _,
+    fallbackPage = null,
 }) {
     registerExtensionIcons(extensionDir);
 
@@ -206,12 +207,73 @@ export function attachPreferencesMenu({
     );
 
     const headerBar = findHeaderBar(window);
-    if (headerBar)
+    let fallbackGroup = null;
+    let fallbackRowCleanups = [];
+
+    if (headerBar) {
         headerBar.pack_end(menuButton);
+    } else if (fallbackPage && typeof fallbackPage.add === 'function') {
+        fallbackGroup = new Adw.PreferencesGroup({
+            title: _('Lumon'),
+        });
+
+        const resetRow = new Adw.ActionRow({
+            title: _('Restore Default Settings…'),
+            activatable: true,
+        });
+        resetRow.add_suffix(new Gtk.Image({
+            icon_name: 'edit-undo-symbolic',
+            valign: Gtk.Align.CENTER,
+        }));
+        const resetRowId = resetRow.connect('activated', () => {
+            presentResetDefaultsDialog({parentWindow: window, settings, gettext: _});
+        });
+        fallbackRowCleanups.push(() => resetRow.disconnect(resetRowId));
+        fallbackGroup.add(resetRow);
+
+        const aboutRow = new Adw.ActionRow({
+            title: _('About Lumon'),
+            activatable: true,
+        });
+        aboutRow.add_suffix(new Gtk.Image({
+            icon_name: 'help-about-symbolic',
+            valign: Gtk.Align.CENTER,
+        }));
+        const aboutRowId = aboutRow.connect('activated', () => {
+            presentAboutDialog({
+                parentWindow: window,
+                metadata,
+                extensionDir,
+                gettext: _,
+            });
+        });
+        fallbackRowCleanups.push(() => aboutRow.disconnect(aboutRowId));
+        fallbackGroup.add(aboutRow);
+
+        fallbackPage.add(fallbackGroup);
+    }
 
     return () => {
         resetAction.disconnect(resetId);
         aboutAction.disconnect(aboutId);
+        if (headerBar) {
+            try {
+                headerBar.remove(menuButton);
+            } catch {
+                // Header bar may already be disposed.
+            }
+        }
+        if (fallbackGroup) {
+            for (const fn of fallbackRowCleanups)
+                fn();
+            fallbackRowCleanups = [];
+            try {
+                fallbackPage.remove(fallbackGroup);
+            } catch {
+                // Page may already be disposed.
+            }
+            fallbackGroup = null;
+        }
         window.insert_action_group('lumon', null);
     };
 }

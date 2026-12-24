@@ -40,6 +40,7 @@ export default class LumonPreferences extends ExtensionPreferences {
             metadata: this.metadata,
             extensionDir: this.path,
             gettext: _,
+            fallbackPage: general.page,
         });
 
         let cleanedUp = false;
