@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
-  <schema id="org.gnome.shell.extensions.lumon" path="/org/gnome/shell/extensions/lumon/">
+  <schema id="org.gnome.shell.extensions.lumon"
+          path="/org/gnome/shell/extensions/lumon/"
+          gettext-domain="lumon@jhakuzi">
     <key name="toggle-shortcut" type="as">
       <default>['&lt;Super&gt;f']</default>
       <summary>Toggle Lumon shortcut</summary>
@@ -12,6 +14,25 @@
       <default>640</default>
       <summary>Overlay width</summary>
       <description>Width of the Lumon runner overlay in logical pixels.</description>
+    </key>
+
+    <key name="max-visible-results" type="i">
+      <range min="3" max="12"/>
+      <default>5</default>
+      <summary>Maximum visible results</summary>
+      <description>Maximum number of result rows displayed before scrolling. Does not limit total search results.</description>
+    </key>
+
+    <key name="show-result-descriptions" type="b">
+      <default>true</default>
+      <summary>Show result descriptions</summary>
+      <description>Display secondary description text below result titles.</description>
+    </key>
+
+    <key name="close-on-outside-click" type="b">
+      <default>true</default>
+      <summary>Close when clicking outside</summary>
+      <description>Dismiss the Lumon overlay when clicking or touching outside it.</description>
     </key>
 
     <key name="monitor-mode" type="s">

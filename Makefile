@@ -2,7 +2,7 @@ UUID = lumon@jhakuzi
 INSTALL_DIR = $(HOME)/.local/share/gnome-shell/extensions/$(UUID)
 SCHEMA_DIR = schemas
 PACKAGE = $(UUID).shell-extension.zip
-JS_FILES = extension.js src/positioning.js src/keybindings.js src/overlay.js src/resultList.js src/search/activation.js src/search/reconciler.js src/search/presentationController.js src/search/scrollbarController.js src/search/appSearchProvider.js src/search/remoteSearchProvider.js src/search/providerRegistry.js src/search/searchController.js
+JS_FILES = extension.js prefs.js src/positioning.js src/keybindings.js src/overlay.js src/resultList.js src/preferences/generalPage.js src/search/activation.js src/search/reconciler.js src/search/presentationController.js src/search/scrollbarController.js src/search/appSearchProvider.js src/search/remoteSearchProvider.js src/search/providerRegistry.js src/search/searchController.js
 
 .PHONY: all schemas build test check pack install uninstall enable disable clean
 
@@ -34,6 +34,7 @@ pack: build
 	zip -r $(PACKAGE) \
 		metadata.json \
 		extension.js \
+		prefs.js \
 		stylesheet.css \
 		src/ \
 		$(SCHEMA_DIR)/org.gnome.shell.extensions.lumon.gschema.xml \
@@ -41,10 +42,11 @@ pack: build
 
 install: build
 	rm -rf $(INSTALL_DIR)
-	mkdir -p $(INSTALL_DIR)/src/search $(INSTALL_DIR)/$(SCHEMA_DIR)
-	cp metadata.json extension.js stylesheet.css $(INSTALL_DIR)/
+	mkdir -p $(INSTALL_DIR)/src/search $(INSTALL_DIR)/src/preferences $(INSTALL_DIR)/$(SCHEMA_DIR)
+	cp metadata.json extension.js prefs.js stylesheet.css $(INSTALL_DIR)/
 	cp src/*.js $(INSTALL_DIR)/src/
 	cp src/search/*.js $(INSTALL_DIR)/src/search/
+	cp src/preferences/*.js $(INSTALL_DIR)/src/preferences/
 	cp $(SCHEMA_DIR)/org.gnome.shell.extensions.lumon.gschema.xml $(INSTALL_DIR)/$(SCHEMA_DIR)/
 	cp $(SCHEMA_DIR)/gschemas.compiled $(INSTALL_DIR)/$(SCHEMA_DIR)/
 	@echo "Installed $(UUID) to $(INSTALL_DIR)"

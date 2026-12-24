@@ -5,6 +5,7 @@
   "shell-version": [
     "51"
   ],
+  "gettext-domain": "lumon@jhakuzi",
   "settings-schema": "org.gnome.shell.extensions.lumon",
   "url": "https://github.com/jhakuzi/Lumon",
   "version": 1
