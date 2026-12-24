@@ -44,8 +44,14 @@ import {
     resolveSelection,
 } from '../src/search/reconciler.js';
 import {
+    APPROVED_EASTER_EGG,
+    LUMON_ICON_NAME,
+    buildAboutComments,
+} from '../src/preferences/aboutDialog.js';
+import {
     DEFAULT_MAX_RESULTS_PER_PROVIDER,
     clampMaxResultsPerProvider,
+    computeReorderTarget,
     reorderProviderList,
     resetAllLumonSettings,
     resolveRemoteProviderPlan,
@@ -2121,6 +2127,76 @@ async function main() {
             for (const id of obsIds)
                 observer.disconnect(id);
         }
+    });
+
+    await runTest('computeReorderTarget enforces boundaries and skips restricted providers', () => {
+        const list = [
+            {id: 'restricted-top.desktop', gnomeAllowed: false},
+            {id: 'a.desktop', gnomeAllowed: true, effectiveEnabled: true},
+            {id: 'restricted-mid.desktop', gnomeAllowed: false},
+            {id: 'b.desktop', gnomeAllowed: true, effectiveEnabled: false},
+            {id: 'c.desktop', gnomeAllowed: true, effectiveEnabled: true},
+            {id: 'restricted-bot.desktop', gnomeAllowed: false},
+        ];
+
+        // Restricted providers are never movable.
+        assertEqual(computeReorderTarget(list, 0, -1), null);
+        assertEqual(computeReorderTarget(list, 0, 1), null);
+        assertEqual(computeReorderTarget(list, 2, -1), null);
+        assertEqual(computeReorderTarget(list, 5, -1), null);
+
+        // First movable provider (index 1) cannot move above index 0 (restricted).
+        assertEqual(computeReorderTarget(list, 1, -1), null, 'first movable must disable Move Up');
+        // Moving down skips restricted-mid.desktop to index 3 (Lumon-disabled but allowed).
+        assertEqual(computeReorderTarget(list, 1, 1), 3, 'Move Down skips restricted row');
+        // Lumon-disabled provider (index 3) remains reorderable in both directions.
+        assertEqual(computeReorderTarget(list, 3, -1), 1);
+        assertEqual(computeReorderTarget(list, 3, 1), 4);
+        // Last movable provider (index 4) cannot move past restricted-bot.desktop.
+        assertEqual(computeReorderTarget(list, 4, 1), null, 'last movable must disable Move Down');
+        assertEqual(computeReorderTarget(list, 4, -1), 3);
+
+        // Out-of-bounds and invalid direction return null safely.
+        assertEqual(computeReorderTarget(list, -1, 1), null);
+        assertEqual(computeReorderTarget(list, 99, -1), null);
+        assertEqual(computeReorderTarget(list, 1, 0), null);
+
+        // Persisting order keeps restricted/disabled/hidden provider selections intact.
+        const visibleIds = list.map(p => p.id);
+        const reordered = reorderProviderList(visibleIds, ['uninstalled.desktop'], 1, 3);
+        assertEqual(reordered[1], 'restricted-mid.desktop');
+        assertEqual(reordered[2], 'b.desktop');
+        assertEqual(reordered[3], 'a.desktop');
+        assert(reordered.includes('uninstalled.desktop'), 'temporarily absent provider preserved');
+    });
+
+    await runTest('bundled SVG logo and About dialog comments preserve approved branding', () => {
+        const iconPath = GLib.build_filenamev([
+            GLib.get_current_dir(),
+            'icons',
+            'hicolor',
+            'scalable',
+            'apps',
+            `${LUMON_ICON_NAME}.svg`,
+        ]);
+        const [ok, bytes] = GLib.file_get_contents(iconPath);
+        assert(ok, 'bundled Lumon SVG asset must exist');
+        const svg = new TextDecoder().decode(bytes);
+        assert(svg.includes('<svg'), 'asset must be valid SVG markup');
+        assert(svg.includes('viewBox="0 0 512 512"'), 'SVG must preserve 512x512 viewBox');
+        assert(svg.includes('fill="#00777E"'), 'SVG must preserve approved petrol fill');
+        assert(svg.includes('<path '), 'SVG must contain approved vector path');
+
+        assertEqual(APPROVED_EASTER_EGG, 'Please enjoy each search result equally.');
+        const comments = buildAboutComments('A <lightweight> & native search launcher.');
+        assert(
+            comments.includes('A &lt;lightweight&gt; &amp; native search launcher.'),
+            'translated description must be safely markup-escaped',
+        );
+        assert(
+            comments.includes('<i>Please enjoy each search result equally.</i>'),
+            'approved phrase must appear italicized with exact wording and punctuation',
+        );
     });
 }
 
