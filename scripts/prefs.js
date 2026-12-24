@@ -10,6 +10,7 @@
 import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
 
 import {
     APPROVED_EASTER_EGG,
@@ -216,6 +217,95 @@ app.connect('activate', () => {
             throw new Error('Cancelled reset dialog unexpectedly modified settings');
         if (settings.delay_apply)
             throw new Error('Shared settings unexpectedly entered delayed-apply mode');
+
+        // LUM-007: Verify schema-valid extremes are accepted and NOT clamped or written back.
+        for (const val of [340, 1500]) {
+            settings.set_int('width', val);
+            flush();
+            if (settings.get_int('width') !== val)
+                throw new Error(`Expected width=${val} to be preserved without clamping, got ${settings.get_int('width')}`);
+        }
+        settings.set_int('top-margin-percent', 65);
+        flush();
+        if (settings.get_int('top-margin-percent') !== 65)
+            throw new Error(`Expected top-margin-percent=65 to be preserved, got ${settings.get_int('top-margin-percent')}`);
+
+        // LUM-027: Verify legacy 'custom' shows effective 0% without overwriting top-margin-percent.
+        settings.set_int('top-margin-percent', 40);
+        settings.set_string('position-preset', 'custom');
+        flush();
+        if (settings.get_int('top-margin-percent') !== 40)
+            throw new Error('Legacy custom preset must not overwrite top-margin-percent');
+        const findWidgets = (root, predicate, acc = []) => {
+            if (!root)
+                return acc;
+            if (predicate(root))
+                acc.push(root);
+            for (let child = root.get_first_child?.(); child; child = child.get_next_sibling?.())
+                findWidgets(child, predicate, acc);
+            return acc;
+        };
+        const edgeRows = findWidgets(window, w => w instanceof Adw.SpinRow && w.title === 'Distance From Edge');
+        if (edgeRows.length !== 1 || Math.round(edgeRows[0].get_value()) !== 0)
+            throw new Error(`Expected Distance From Edge to show 0 for legacy custom, got ${edgeRows[0]?.get_value?.()}`);
+        const customPreview = presentPositionPreviewDialog({
+            parentWindow: window,
+            settings,
+            getSelectedMonitorInfo: () => ({width: 2560, height: 1440, label: 'Test Monitor'}),
+            gettext: text => text,
+        });
+        flush();
+        const customSummary = findWidgets(customPreview, w => w instanceof Gtk.Label && w.get_text().includes('Custom'));
+        if (customSummary.length === 0 || !customSummary[0].get_text().includes('0%'))
+            throw new Error('Expected Position Preview for legacy custom to show (Custom) and 0%');
+        const previewAreas = findWidgets(customPreview, w => w instanceof Gtk.DrawingArea);
+        if (previewAreas.length !== 1 || previewAreas[0].get_accessible_role() !== Gtk.AccessibleRole.IMG)
+            throw new Error('Expected Position Preview DrawingArea to have IMG accessible role');
+        customPreview.force_close();
+        flush();
+        // Clicking the already-active Top Center button exits legacy 'custom'.
+        const topCenterButtons = findWidgets(
+            window,
+            w => w instanceof Gtk.ToggleButton && w.tooltip_text === 'Top Center',
+        );
+        if (topCenterButtons.length !== 1)
+            throw new Error('Expected Top Center toggle button');
+        topCenterButtons[0].emit('clicked');
+        flush();
+        if (settings.get_string('position-preset') !== 'top-center')
+            throw new Error(`Expected clicking Top Center to exit legacy custom, got ${settings.get_string('position-preset')}`);
+
+        // LUM-025: Anchor grid is physically LTR and Reset Position has single activatable stop.
+        const anchorGrids = findWidgets(
+            window,
+            w => w instanceof Gtk.Grid && w.get_accessible_role() === Gtk.AccessibleRole.GROUP,
+        );
+        if (anchorGrids.length !== 1 || anchorGrids[0].get_direction() !== Gtk.TextDirection.LTR)
+            throw new Error('Expected anchor grid to have GROUP role and LTR direction');
+        const resetPosRows = findWidgets(window, w => w instanceof Adw.ActionRow && w.title === 'Reset Position');
+        if (resetPosRows.length !== 1 || resetPosRows[0].focusable !== false)
+            throw new Error('Expected Reset Position row to have focusable=false (single Tab stop)');
+
+        // LUM-021: Fallback menu attaches to fallbackPage when no HeaderBar exists and detaches on cleanup.
+        const fakeWindow = new Gtk.Window();
+        const fallbackPage = new Adw.PreferencesPage({title: 'Fallback'});
+        fakeWindow.set_child(fallbackPage);
+        const cleanupFallback = attachPreferencesMenu({
+            window: fakeWindow,
+            settings,
+            metadata,
+            extensionDir: repoRoot,
+            gettext: text => text,
+            fallbackPage,
+        });
+        const fallbackGroups = findWidgets(fallbackPage, w => w instanceof Adw.PreferencesGroup && w.title === 'Lumon');
+        if (fallbackGroups.length !== 1)
+            throw new Error('Expected fallback PreferencesGroup when header bar is absent');
+        cleanupFallback();
+        const afterCleanupGroups = findWidgets(fallbackPage, w => w instanceof Adw.PreferencesGroup && w.title === 'Lumon');
+        if (afterCleanupGroups.length !== 0)
+            throw new Error('Expected fallback PreferencesGroup to be removed on cleanup');
+        fakeWindow.destroy();
 
         runCleanup();
         window.destroy();

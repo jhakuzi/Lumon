@@ -658,6 +658,8 @@ export function createPositionPage({
     );
     resetRow.add_suffix(resetButton);
     resetRow.set_activatable_widget(resetButton);
+    // Keep clicking the row working while exposing a single Tab stop on resetButton.
+    resetRow.set_focusable(false);
 
     const updateResetSensitivity = () => {
         const sensitive = !isPositionDefault(settings);

@@ -64,6 +64,7 @@ import {
     ParentalControlsClient,
     discoverRemoteProviders,
     getCurrentUid,
+    scanRemoteProviders,
 } from '../src/preferences/providerDiscovery.js';
 import {ExtensionLifecycle} from '../src/lifecycle.js';
 import {OverlayState} from '../src/overlayState.js';
@@ -2811,13 +2812,13 @@ async function main() {
         // Discover omits restricted providers entirely and respects pending/error states.
         const tmpDir = GLib.dir_make_tmp('lumon-pc-test-XXXXXX');
         try {
-            const writeIni = (name, desktopId, objectPath) => {
+            const writeIni = (name, desktopId, busName, objectPath) => {
                 const path = GLib.build_filenamev([tmpDir, name]);
-                const body = `[Shell Search Provider]\nDesktopId=${desktopId}\nObjectPath=${objectPath}\n`;
+                const body = `[Shell Search Provider]\nDesktopId=${desktopId}\nBusName=${busName}\nObjectPath=${objectPath}\n`;
                 GLib.file_set_contents(path, body);
             };
-            writeIni('allowed.ini', 'allowed.desktop', '/org/example/Allowed');
-            writeIni('blocked.ini', 'blocked.desktop', '/org/example/Blocked');
+            writeIni('allowed.ini', 'allowed.desktop', 'org.example.Allowed', '/org/example/Allowed');
+            writeIni('blocked.ini', 'blocked.desktop', 'org.example.Blocked', '/org/example/Blocked');
 
             const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
             const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
@@ -3188,6 +3189,180 @@ async function main() {
         sc.onUserScroll();
         assertEqual(sc.visible, true, 'scrollbar must reveal again after reset() + resync');
         sc.destroy();
+    });
+
+    await runTest('shortcutUtils supports F13-F24, primary-modified Tab, and real schema conflict detection (LUM-024)', () => {
+        // Bare F13 and F24 are accepted; bare Tab and Shift+Tab are rejected.
+        assertEqual(
+            validateShortcutInput({keyval: 0xffca, modifiers: 0, accelerator: 'F13', isValidAccel: true}),
+            {valid: true, accelerator: 'F13'},
+            'F13 should be accepted without modifiers',
+        );
+        assertEqual(
+            validateShortcutInput({keyval: 0xffd5, modifiers: 0, accelerator: 'F24', isValidAccel: true}),
+            {valid: true, accelerator: 'F24'},
+            'F24 should be accepted without modifiers',
+        );
+        assertEqual(
+            validateShortcutInput({keyval: 0xff09, modifiers: 0, accelerator: 'Tab', isValidAccel: false}).reason,
+            'needs-modifier',
+            'bare Tab must require a modifier',
+        );
+        assertEqual(
+            validateShortcutInput({keyval: 0xfe20, modifiers: 1, accelerator: '<Shift>Tab', isValidAccel: false}).reason,
+            'needs-modifier',
+            'Shift+Tab without primary modifier must be rejected',
+        );
+        // Ctrl+Shift+Tab is allowed even though GTK marks Tab as isValidAccel=false.
+        assertEqual(
+            validateShortcutInput({
+                keyval: 0xff09,
+                modifiers: (1 << 2) | 1,
+                accelerator: '<Shift><Control>Tab',
+                isValidAccel: false,
+            }),
+            {valid: true, accelerator: '<Shift><Control>Tab'},
+            'Ctrl+Shift+Tab should be accepted',
+        );
+        // ISO_Left_Tab with primary modifier is also accepted.
+        assertEqual(
+            validateShortcutInput({
+                keyval: 0xfe20,
+                modifiers: (1 << 2) | 1,
+                accelerator: '<Shift><Control>Tab',
+                isValidAccel: false,
+            }),
+            {valid: true, accelerator: '<Shift><Control>Tab'},
+            'Ctrl+Shift+ISO_Left_Tab should be accepted',
+        );
+
+        // Compile a temporary isolated schema to test findShortcutConflict() non-vacuously.
+        const tmpDir = GLib.dir_make_tmp('lumon-conflict-test-XXXXXX');
+        try {
+            const schemaId = 'org.gnome.shell.extensions.lumon.testconflict';
+            const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="${schemaId}" path="/org/gnome/shell/extensions/lumon/testconflict/">
+    <key name="switch-windows" type="as">
+      <default>['&lt;Alt&gt;Tab']</default>
+      <summary>Switch windows</summary>
+    </key>
+  </schema>
+</schemalist>`;
+            const xmlPath = GLib.build_filenamev([tmpDir, `${schemaId}.gschema.xml`]);
+            GLib.file_set_contents(xmlPath, xml);
+
+            const [, , , status] = GLib.spawn_sync(
+                null,
+                ['glib-compile-schemas', tmpDir],
+                null,
+                GLib.SpawnFlags.SEARCH_PATH,
+                null,
+            );
+            assertEqual(status, 0, 'glib-compile-schemas should succeed');
+
+            const schemaSource = Gio.SettingsSchemaSource.new_from_directory(tmpDir, null, false);
+            const hit = findShortcutConflict('<Mod1>tab', {
+                schemaSource,
+                schemaIds: [schemaId],
+            });
+            assert(hit !== null, 'expected conflict detection for <Mod1>tab vs <Alt>Tab');
+            assertEqual(hit.schemaId, schemaId);
+            assertEqual(hit.key, 'switch-windows');
+            assertEqual(hit.label, 'Switch windows');
+
+            const miss = findShortcutConflict('<Super>f', {
+                schemaSource,
+                schemaIds: [schemaId],
+            });
+            assertEqual(miss, null, 'unrelated shortcut should not conflict');
+        } finally {
+            for (const name of ['org.gnome.shell.extensions.lumon.testconflict.gschema.xml', 'gschemas.compiled']) {
+                try {
+                    GLib.unlink(GLib.build_filenamev([tmpDir, name]));
+                } catch {
+                    // Ignore missing temp files.
+                }
+            }
+            try {
+                GLib.rmdir(tmpDir);
+            } catch {
+                // Ignore cleanup error.
+            }
+        }
+    });
+
+    await runTest('scanRemoteProviders requires BusName and discoverRemoteProviders reuses scannedProviders (LUM-022)', () => {
+        const tmpDir = GLib.dir_make_tmp('lumon-provider-scan-XXXXXX');
+        try {
+            const validIni = `[Shell Search Provider]
+DesktopId=org.example.Valid.desktop
+BusName=org.example.Valid.SearchProvider
+ObjectPath=/org/example/Valid/SearchProvider
+`;
+            const missingBusIni = `[Shell Search Provider]
+DesktopId=org.example.NoBus.desktop
+ObjectPath=/org/example/NoBus/SearchProvider
+`;
+            const emptyBusIni = `[Shell Search Provider]
+DesktopId=org.example.EmptyBus.desktop
+BusName=   
+ObjectPath=/org/example/EmptyBus/SearchProvider
+`;
+            GLib.file_set_contents(GLib.build_filenamev([tmpDir, 'valid.ini']), validIni);
+            GLib.file_set_contents(GLib.build_filenamev([tmpDir, 'nobus.ini']), missingBusIni);
+            GLib.file_set_contents(GLib.build_filenamev([tmpDir, 'emptybus.ini']), emptyBusIni);
+
+            const lookupAppInfo = desktopId => ({
+                get_id: () => desktopId,
+                get_name: () => desktopId,
+                get_icon: () => null,
+                should_show: () => true,
+            });
+
+            const scanned = scanRemoteProviders({providerDirs: [tmpDir], lookupAppInfo});
+            assertEqual(
+                scanned.map(p => p.id),
+                ['org.example.Valid.desktop'],
+                'only entries with non-empty BusName should be included',
+            );
+
+            // Reuse cached scan without touching filesystem (non-existent providerDirs + throwing lookup).
+            const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
+            const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
+                schemaDir,
+                Gio.SettingsSchemaSource.get_default(),
+                false,
+            );
+            const schema = schemaSource.lookup('org.gnome.shell.extensions.lumon', false);
+            const settings = new Gio.Settings({
+                settings_schema: schema,
+                backend: Gio.memory_settings_backend_new(),
+            });
+            settings.set_boolean('follow-gnome-search-settings', false);
+
+            const plan = discoverRemoteProviders(settings, {
+                providerDirs: ['/nonexistent/should-not-be-scanned'],
+                lookupAppInfo: () => {
+                    throw new Error('lookupAppInfo should not be called when scannedProviders is supplied');
+                },
+                scannedProviders: scanned,
+            });
+            assertEqual(plan.all.map(p => p.id), ['org.example.Valid.desktop']);
+        } finally {
+            for (const name of ['valid.ini', 'nobus.ini', 'emptybus.ini']) {
+                try {
+                    GLib.unlink(GLib.build_filenamev([tmpDir, name]));
+                } catch {
+                    // Ignore missing temp files.
+                }
+            }
+            try {
+                GLib.rmdir(tmpDir);
+            } catch {
+                // Ignore cleanup error.
+            }
+        }
     });
 }
 
