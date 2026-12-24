@@ -1,0 +1,360 @@
+import Clutter from 'gi://Clutter';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+const OPEN_DURATION_MS = 100;
+const CLOSE_DURATION_MS = 90;
+const SLIDE_OFFSET_PX = 8;
+
+/**
+ * Minimal, native St runner overlay with modal keyboard grabbing,
+ * Escape/outside-click dismissal, focus restoration, and subtle animations.
+ */
+export class RunnerOverlay {
+    constructor(settings, positioner) {
+        this._settings = settings;
+        this._positioner = positioner;
+        this._isOpen = false;
+        this._grab = null;
+        this._grabRevokedId = 0;
+        this._previousFocus = null;
+        this._previousFocusDestroyId = 0;
+        this._lastScaleFactor = 1;
+
+        this._backdrop = new St.Widget({
+            style_class: 'lumon-backdrop',
+            reactive: true,
+            visible: false,
+            x: 0,
+            y: 0,
+        });
+
+        this._container = new St.BoxLayout({
+            style_class: 'search-section-content lumon-container',
+            orientation: Clutter.Orientation.VERTICAL,
+            reactive: true,
+        });
+
+        this._entry = new St.Entry({
+            style_class: 'search-entry lumon-search-entry',
+            hint_text: 'Search…',
+            can_focus: true,
+            track_hover: true,
+            x_expand: true,
+            primary_icon: new St.Icon({
+                icon_name: 'edit-find-symbolic',
+                style_class: 'search-entry-icon',
+            }),
+        });
+
+        this._container.add_child(this._entry);
+        this._backdrop.add_child(this._container);
+        Main.uiGroup.add_child(this._backdrop);
+
+        this._capturedEventId = this._backdrop.connect(
+            'captured-event',
+            (_actor, event) => this._onCapturedEvent(event),
+        );
+
+        this._backdropKeyPressId = this._backdrop.connect(
+            'key-press-event',
+            (_actor, event) => this._onKeyPressEvent(event),
+        );
+
+        this._entryKeyPressId = this._entry.clutter_text.connect(
+            'key-press-event',
+            (_actor, event) => this._onKeyPressEvent(event),
+        );
+
+        this._stageSizeChangedId = global.stage.connect(
+            'notify::size',
+            () => this.reposition(),
+        );
+    }
+
+    get isOpen() {
+        return this._isOpen;
+    }
+
+    _onCapturedEvent(event) {
+        if (!this._isOpen)
+            return Clutter.EVENT_PROPAGATE;
+
+        const type = event.type();
+        if (type === Clutter.EventType.BUTTON_PRESS ||
+            type === Clutter.EventType.TOUCH_BEGIN) {
+            const source = event.get_source();
+            if (!source || !this._container.contains(source)) {
+                this.close();
+                return Clutter.EVENT_STOP;
+            }
+        }
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _onKeyPressEvent(event) {
+        if (!this._isOpen)
+            return Clutter.EVENT_PROPAGATE;
+
+        if (event.get_key_symbol() === Clutter.KEY_Escape) {
+            this.close();
+            return Clutter.EVENT_STOP;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _savePreviousFocus() {
+        this._clearPreviousFocus();
+
+        const focus = global.stage.get_key_focus();
+        if (!focus || focus === global.stage || this._backdrop.contains(focus))
+            return;
+
+        this._previousFocus = focus;
+        this._previousFocusDestroyId = focus.connect('destroy', () => {
+            this._previousFocus = null;
+            this._previousFocusDestroyId = 0;
+        });
+    }
+
+    _clearPreviousFocus() {
+        if (this._previousFocus && this._previousFocusDestroyId) {
+            this._previousFocus.disconnect(this._previousFocusDestroyId);
+            this._previousFocusDestroyId = 0;
+        }
+        this._previousFocus = null;
+    }
+
+    _isGrabValid(grab) {
+        if (!grab)
+            return false;
+
+        if (typeof grab.is_revoked === 'function' && grab.is_revoked())
+            return false;
+
+        return true;
+    }
+
+    _releaseGrab() {
+        const grab = this._grab;
+        this._grab = null;
+
+        if (!grab)
+            return {released: false, wasRevoked: false};
+
+        if (this._grabRevokedId && typeof grab.disconnect === 'function') {
+            grab.disconnect(this._grabRevokedId);
+            this._grabRevokedId = 0;
+        }
+
+        const wasRevoked = typeof grab.is_revoked === 'function' && grab.is_revoked();
+
+        try {
+            Main.popModal(grab);
+        } catch (e) {
+            console.warn(`[Lumon] Failed to release modal grab: ${e}`);
+        }
+
+        return {released: true, wasRevoked};
+    }
+
+    _applyLayout() {
+        const initialGeom = this._positioner.computeGeometry(0);
+        if (!initialGeom)
+            return null;
+
+        this._backdrop.set_size(global.stage.width, global.stage.height);
+        this._container.set_width(initialGeom.width);
+
+        const [, natHeight] = this._container.get_preferred_height(initialGeom.width);
+        const geom = this._positioner.computeGeometry(natHeight) ?? initialGeom;
+
+        this._container.set_position(geom.x, geom.y);
+        this._lastScaleFactor = geom.scaleFactor;
+
+        return geom;
+    }
+
+    open() {
+        if (this._isOpen)
+            return true;
+
+        if (!this._backdrop || !this._container || !this._entry)
+            return false;
+
+        this._container.remove_all_transitions();
+
+        const previewGeom = this._positioner.computeGeometry(0);
+        if (!previewGeom)
+            return false;
+
+        this._savePreviousFocus();
+
+        this._backdrop.set_size(global.stage.width, global.stage.height);
+        this._backdrop.show();
+        Main.uiGroup.set_child_above_sibling(this._backdrop, null);
+
+        const geom = this._applyLayout();
+        if (!geom) {
+            this._backdrop.hide();
+            this._clearPreviousFocus();
+            return false;
+        }
+
+        let grab = null;
+        try {
+            grab = Main.pushModal(this._backdrop, {
+                actionMode: Shell.ActionMode.POPUP,
+            });
+        } catch (e) {
+            console.error(`[Lumon] Failed to acquire modal grab: ${e}`);
+        }
+
+        if (!this._isGrabValid(grab)) {
+            if (grab) {
+                try {
+                    Main.popModal(grab);
+                } catch (e) {
+                    console.warn(`[Lumon] Failed to release invalid modal grab: ${e}`);
+                }
+            }
+            this._backdrop.hide();
+            this._clearPreviousFocus();
+            return false;
+        }
+
+        this._grab = grab;
+        if (typeof grab.connect === 'function') {
+            this._grabRevokedId = grab.connect('notify::revoked', () => {
+                if (this._grab === grab && grab.is_revoked())
+                    this.close(true);
+            });
+        }
+        this._isOpen = true;
+
+        this._entry.grab_key_focus();
+
+        const slideOffset = Math.round(SLIDE_OFFSET_PX * geom.scaleFactor);
+        if (St.Settings.get().enable_animations) {
+            this._container.set_opacity(0);
+            this._container.set_translation(0, -slideOffset, 0);
+            this._container.ease({
+                opacity: 255,
+                translation_y: 0,
+                duration: OPEN_DURATION_MS,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            });
+        } else {
+            this._container.set_opacity(255);
+            this._container.set_translation(0, 0, 0);
+        }
+
+        return true;
+    }
+
+    close(immediate = false) {
+        if (!this._isOpen) {
+            if (immediate && this._backdrop) {
+                this._container?.remove_all_transitions();
+                this._backdrop.hide();
+            }
+            return;
+        }
+
+        this._isOpen = false;
+
+        const {wasRevoked} = this._releaseGrab();
+
+        this._entry?.set_text('');
+
+        const previousFocus = this._previousFocus;
+        this._clearPreviousFocus();
+        if (!wasRevoked && previousFocus && previousFocus !== global.stage && previousFocus.mapped)
+            previousFocus.grab_key_focus();
+
+        if (!this._container || !this._backdrop)
+            return;
+
+        this._container.remove_all_transitions();
+
+        if (immediate || !St.Settings.get().enable_animations) {
+            this._container.set_opacity(255);
+            this._container.set_translation(0, 0, 0);
+            this._backdrop.hide();
+            return;
+        }
+
+        const slideOffset = Math.round(SLIDE_OFFSET_PX * this._lastScaleFactor);
+        this._container.ease({
+            opacity: 0,
+            translation_y: -slideOffset,
+            duration: CLOSE_DURATION_MS,
+            mode: Clutter.AnimationMode.EASE_IN_QUAD,
+            onComplete: () => {
+                if (!this._isOpen && this._backdrop && this._container) {
+                    this._backdrop.hide();
+                    this._container.set_opacity(255);
+                    this._container.set_translation(0, 0, 0);
+                }
+            },
+        });
+    }
+
+    toggle() {
+        if (this._isOpen)
+            this.close();
+        else
+            this.open();
+    }
+
+    reposition() {
+        if (!this._isOpen)
+            return;
+
+        this._applyLayout();
+    }
+
+    destroy() {
+        this.close(true);
+        this._releaseGrab();
+
+        if (this._capturedEventId && this._backdrop) {
+            this._backdrop.disconnect(this._capturedEventId);
+            this._capturedEventId = 0;
+        }
+
+        if (this._backdropKeyPressId && this._backdrop) {
+            this._backdrop.disconnect(this._backdropKeyPressId);
+            this._backdropKeyPressId = 0;
+        }
+
+        if (this._entryKeyPressId && this._entry) {
+            this._entry.clutter_text.disconnect(this._entryKeyPressId);
+            this._entryKeyPressId = 0;
+        }
+
+        if (this._stageSizeChangedId) {
+            global.stage.disconnect(this._stageSizeChangedId);
+            this._stageSizeChangedId = 0;
+        }
+
+        this._clearPreviousFocus();
+
+        if (this._container)
+            this._container.remove_all_transitions();
+
+        if (this._backdrop) {
+            this._backdrop.destroy();
+            this._backdrop = null;
+        }
+
+        this._container = null;
+        this._entry = null;
+        this._positioner = null;
+        this._settings = null;
+    }
+}

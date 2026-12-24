@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.lumon" path="/org/gnome/shell/extensions/lumon/">
+    <key name="toggle-shortcut" type="as">
+      <default>['&lt;Super&gt;f']</default>
+      <summary>Toggle Lumon shortcut</summary>
+      <description>Keybinding to open and close the Lumon runner overlay.</description>
+    </key>
+
+    <key name="width" type="i">
+      <range min="320" max="1600"/>
+      <default>640</default>
+      <summary>Overlay width</summary>
+      <description>Width of the Lumon runner overlay in logical pixels.</description>
+    </key>
+
+    <key name="monitor-mode" type="s">
+      <choices>
+        <choice value="current"/>
+        <choice value="primary"/>
+        <choice value="index"/>
+      </choices>
+      <default>'current'</default>
+      <summary>Monitor selection mode</summary>
+      <description>Which monitor displays the overlay: current, primary, or an explicit monitor index.</description>
+    </key>
+
+    <key name="monitor-index" type="i">
+      <range min="0" max="16"/>
+      <default>0</default>
+      <summary>Monitor index</summary>
+      <description>Zero-based monitor index used when monitor-mode is set to index.</description>
+    </key>
+
+    <key name="position-preset" type="s">
+      <choices>
+        <choice value="top"/>
+        <choice value="center"/>
+        <choice value="custom"/>
+      </choices>
+      <default>'top'</default>
+      <summary>Vertical position preset</summary>
+      <description>Vertical placement preset within the target monitor work area.</description>
+    </key>
+
+    <key name="top-margin-percent" type="i">
+      <range min="0" max="80"/>
+      <default>15</default>
+      <summary>Top margin percentage</summary>
+      <description>Distance from the top of the monitor work area as a percentage when position-preset is top.</description>
+    </key>
+
+    <key name="offset-x" type="i">
+      <range min="-2000" max="2000"/>
+      <default>0</default>
+      <summary>Horizontal offset</summary>
+      <description>Horizontal offset from the computed overlay position in logical pixels.</description>
+    </key>
+
+    <key name="offset-y" type="i">
+      <range min="-2000" max="2000"/>
+      <default>0</default>
+      <summary>Vertical offset</summary>
+      <description>Vertical offset from the computed overlay position in logical pixels.</description>
+    </key>
+  </schema>
+</schemalist>

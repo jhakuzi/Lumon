@@ -1,0 +1,11 @@
+{
+  "uuid": "lumon@jhakuzi",
+  "name": "Lumon",
+  "description": "Lightweight keyboard-driven GNOME Shell runner overlay inspired by KDE KRunner.",
+  "shell-version": [
+    "51"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.lumon",
+  "url": "https://github.com/jhakuzi/Lumon",
+  "version": 1
+}

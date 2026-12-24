@@ -1,0 +1,19 @@
+/* Lumon — Native GNOME Shell styling overrides.
+ * Reuses active shell theme classes (.search-section-content, .search-entry,
+ * .search-entry-icon) so colors, radii, borders, and fonts follow the active
+ * theme (e.g. Yaru-dark) without hardcoding theme values.
+ */
+
+.lumon-backdrop {
+    background-color: transparent;
+}
+
+.lumon-container {
+    margin: 0;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.lumon-search-entry {
+    margin: 0;
+    width: auto;
+}
