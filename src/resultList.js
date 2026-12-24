@@ -30,6 +30,8 @@ export class ResultList {
         this._heightAnimGen = 0;
         this._targetHeight = 0;
         this._isClearing = false;
+        this._isPendingEmpty = false;
+        this._scrollTargetValue = null;
 
         this.actor = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
@@ -56,6 +58,11 @@ export class ResultList {
         });
 
         this._scrollView.set_child(this._listBox);
+
+        this._scrollEventId = this._scrollView.connect('scroll-event', () => {
+            this._cancelScrollTransition();
+            return Clutter.EVENT_PROPAGATE;
+        });
 
         this._emptyLabel = new St.Label({
             text: 'No results',
@@ -85,12 +92,17 @@ export class ResultList {
         this.actor?.remove_all_transitions();
     }
 
+    _cancelScrollTransition() {
+        this._scrollTargetValue = null;
+        this._scrollView?.vadjustment?.remove_transition('value');
+    }
+
     _resetScrollPosition() {
         const vadjustment = this._scrollView?.vadjustment;
         if (!vadjustment)
             return;
 
-        vadjustment.remove_transition('value');
+        this._cancelScrollTransition();
         vadjustment.set_value(0);
     }
 
@@ -119,13 +131,17 @@ export class ResultList {
             this._lastPointerY = null;
 
             if (isPending) {
+                this._isPendingEmpty = true;
                 this._emptyLabel.hide();
                 return;
             }
 
+            this._isPendingEmpty = false;
             this.showEmpty();
             return;
         }
+
+        this._isPendingEmpty = false;
 
         const wasClearing = this._isClearing;
         if (wasClearing)
@@ -424,30 +440,48 @@ export class ResultList {
 
         const current = vadjustment.get_value();
         const pageSize = vadjustment.page_size;
+        const activeScroll = typeof vadjustment.get_transition === 'function'
+            ? vadjustment.get_transition('value')
+            : null;
+        const effectiveStart = activeScroll && this._scrollTargetValue !== null
+            ? this._scrollTargetValue
+            : current;
 
-        if (box.y1 >= current && box.y2 <= current + pageSize)
+        if (box.y1 >= effectiveStart && box.y2 <= effectiveStart + pageSize)
             return;
 
-        let targetValue = current;
-        if (box.y1 < current)
+        let targetValue = effectiveStart;
+        if (box.y1 < effectiveStart)
             targetValue = box.y1;
-        else if (box.y2 > current + pageSize)
+        else if (box.y2 > effectiveStart + pageSize)
             targetValue = box.y2 - pageSize;
 
         const maxScroll = Math.max(0, vadjustment.upper - pageSize);
         targetValue = Math.max(0, Math.min(targetValue, maxScroll));
 
-        if (Math.abs(targetValue - current) < 0.5)
+        if (activeScroll && this._scrollTargetValue !== null &&
+            Math.abs(targetValue - this._scrollTargetValue) < 0.5) {
             return;
+        }
+
+        if (Math.abs(targetValue - current) < 0.5) {
+            this._cancelScrollTransition();
+            return;
+        }
 
         if (St.Settings.get().enable_animations && typeof vadjustment.ease === 'function') {
             vadjustment.remove_transition('value');
+            this._scrollTargetValue = targetValue;
             vadjustment.ease(targetValue, {
                 duration: SCROLL_DURATION_MS,
                 mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                onComplete: () => {
+                    if (this._scrollTargetValue === targetValue)
+                        this._scrollTargetValue = null;
+                },
             });
         } else {
-            vadjustment.remove_transition('value');
+            this._cancelScrollTransition();
             vadjustment.set_value(targetValue);
         }
     }
@@ -466,11 +500,16 @@ export class ResultList {
         const currentHeight = this.actor.visible && this.actor.height >= 0
             ? this.actor.height
             : 0;
+        const activeTransition = typeof this.actor.get_transition === 'function'
+            ? this.actor.get_transition('height')
+            : null;
 
-        if (targetHeight === this._targetHeight &&
-            Math.abs(targetHeight - currentHeight) < 1 &&
-            this.actor.opacity === 255) {
-            this.actor.set_height(targetHeight);
+        // Avoid restarting an active transition already heading toward the same target.
+        if (Math.abs(targetHeight - this._targetHeight) < 1 &&
+            this.actor.opacity === 255 &&
+            (activeTransition || Math.abs(targetHeight - currentHeight) < 1)) {
+            if (!activeTransition)
+                this.actor.set_height(targetHeight);
             return;
         }
 
@@ -502,7 +541,7 @@ export class ResultList {
         if (!this.actor || !this._scrollView || !this._listBox || !this._emptyLabel)
             return;
 
-        if (this._isClearing || !this.actor.visible)
+        if (this._isClearing || this._isPendingEmpty || !this.actor.visible)
             return;
 
         const containerNode = this.actor.peek_theme_node();
@@ -569,6 +608,7 @@ export class ResultList {
 
     _finishClear() {
         this._isClearing = false;
+        this._isPendingEmpty = false;
         this._targetHeight = 0;
         this._items = [];
         this._records = [];
@@ -578,7 +618,7 @@ export class ResultList {
         this._lastPointerX = null;
         this._lastPointerY = null;
 
-        this._scrollView?.vadjustment?.remove_transition('value');
+        this._cancelScrollTransition();
         this._destroyAllRows();
 
         if (this._scrollView) {
@@ -600,7 +640,8 @@ export class ResultList {
         if (!this.actor || !this._scrollView || !this._emptyLabel)
             return;
 
-        this._scrollView.vadjustment?.remove_transition('value');
+        this._isPendingEmpty = false;
+        this._cancelScrollTransition();
 
         const animGen = ++this._heightAnimGen;
         this._items = [];
@@ -641,7 +682,12 @@ export class ResultList {
     }
 
     destroy() {
-        this._scrollView?.vadjustment?.remove_transition('value');
+        if (this._scrollEventId && this._scrollView) {
+            this._scrollView.disconnect(this._scrollEventId);
+            this._scrollEventId = 0;
+        }
+
+        this._cancelScrollTransition();
         this.clear({animate: false});
 
         if (this.actor) {

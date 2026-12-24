@@ -4,7 +4,7 @@ SCHEMA_DIR = schemas
 PACKAGE = $(UUID).shell-extension.zip
 JS_FILES = extension.js src/positioning.js src/keybindings.js src/overlay.js src/resultList.js src/search/reconciler.js src/search/appSearchProvider.js src/search/remoteSearchProvider.js src/search/providerRegistry.js src/search/searchController.js
 
-.PHONY: all schemas build check pack install uninstall enable disable clean
+.PHONY: all schemas build test check pack install uninstall enable disable clean
 
 all: build
 
@@ -12,6 +12,9 @@ schemas:
 	glib-compile-schemas $(SCHEMA_DIR)
 
 build: schemas
+
+test:
+	gjs -m tests/run_tests.js
 
 check:
 	python3 -c 'import json; json.load(open("metadata.json", encoding="utf-8"))'
@@ -23,6 +26,7 @@ check:
 			gjs -m -c "import('file://$(CURDIR)/$$f').catch(e => { if (!String(e).includes('gi://') && !String(e).includes('resource://')) { print(e); throw e; } })" >/dev/null 2>&1 || true; \
 		fi; \
 	done
+	$(MAKE) test
 	@echo "Checks passed."
 
 pack: build

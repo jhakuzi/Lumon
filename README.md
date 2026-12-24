@@ -6,10 +6,10 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 - **GSettings schema:** `org.gnome.shell.extensions.lumon`
 - **Target environment:** Fedora 45, GNOME Shell 51.2, Wayland, Yaru-dark
 
-## Current Capabilities (Phase 1 + Phase 2)
+## Current Capabilities (Phase 1 – Phase 3)
 
 ### Phase 1 — Native Runner Overlay
-- Extension lifecycle (`enable()` / `disable()`) with complete cleanup of actors, signals, keybindings, transitions, cancellables, and modal grabs.
+- Extension lifecycle (`enable()` / `disable()`) with complete cleanup of actors, signals, keybindings, transitions, cancellables, timers, and modal grabs.
 - Global shortcut (`<Super>f` by default) registered via `Main.wm.addKeybinding()` and stored in GSettings.
 - Minimal single-line `St.Entry` overlay with search icon (`edit-find-symbolic`), `Search…` placeholder, no chrome, no panel indicator, no dimming, and no Overview interaction.
 - Monitor-aware, scale-aware positioning with negative-coordinate handling, clamping, and work-area support.
@@ -17,26 +17,47 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 
 ### Phase 2 — Native Application Search
 - Isolated adapter around GNOME Shell 51's `AppDisplay.AppSearchProvider`, `Shell.AppSystem`, and `SystemActions.getDefault()` — reusing native search, ranking, Flatpak support, visibility/parental-control filtering, and system actions with no separate index.
-- Asynchronous `SearchController` with subsearch support, query trimming, `Gio.Cancellable` cancellation, and sequence-based stale-result discarding. Designed to accept additional providers in Phase 3.
-- Scrollable `ResultList` rendered directly below the search entry inside the same overlay container:
-  - Native 32px application/system-action icons, titles, and optional descriptions.
-  - Up to 8 visible rows with scrolling for additional results and a `No results` label when appropriate.
-  - Widget reuse when consecutive results match.
-  - Automatic first-result selection, keyboard navigation (`Up`/`Down`), `Enter` activation, mouse wheel scrolling, left-click activation, and movement-gated pointer hover selection.
-  - Dynamic downward expansion that keeps the search entry vertically anchored, collapsing back to Phase 1 dimensions when cleared.
-- Safe native activation: releases Lumon's modal grab and closes immediately before calling `app.activate()` or `SystemActions.activateAction(id)` — never calls `createResultObject()` or touches `Main.overview`.
+- Safe native activation: captures the activation handler before releasing Lumon's modal grab and closing, then invokes `app.activate()` or `SystemActions.activateAction(id)` without ever calling `createResultObject()` or touching `Main.overview`.
 
 ### Phase 2.1 — Visual & Motion Polish
 - Rounded-rectangle search entry (`9px` radius scoped strictly to `.lumon-container .lumon-search-entry` across normal, hover, focus, and insensitive states) matching GNOME Settings while preserving native Yaru-dark focus borders and colors.
 - Reserved scrollbar gutter (`padding-right: 14px` LTR / `padding-left: 14px` RTL) with `overlay_scrollbars: true` so the scrollbar never overlaps highlighted rows or shifts row alignment.
-- Removed excessive `vfade` edge fading and disabled `St.Button` hover tracking on result rows so exactly one row is highlighted at a time (driven by keyboard navigation or real pointer movement).
+- Unclipped outer `box-shadow` with inner `ResultList` content clipping (`clip_to_allocation: true` only on `ResultList.actor`).
+- Removed excessive `vfade` edge fading and disabled `St.Button` hover tracking on result rows so exactly one row is highlighted at a time.
 - Smooth, interruptible native Clutter/St transitions respecting `enable-animations` and `slow_down_factor`:
   - Overlay open: `150ms` `EASE_OUT_CUBIC` fade + subtle slide.
   - Overlay close: `120ms` `EASE_OUT_QUAD` preserving visible content until completion (guarded by sequence counter against rapid reopening).
-  - Result container expansion/contraction: `160ms` / `135ms` `EASE_OUT_CUBIC` from current displayed height with `clip_to_allocation`.
-  - Keyboard scroll-into-view: `120ms` `EASE_OUT_CUBIC` via `St.Adjustment.prototype.ease()`.
+  - Result container expansion/contraction: `160ms` / `135ms` `EASE_OUT_CUBIC` from current displayed height, avoiding redundant restarts when already targeting the same height.
+  - Keyboard scroll-into-view: `120ms` `EASE_OUT_CUBIC` via `St.Adjustment.prototype.ease()`, cancelled immediately on manual scrolling.
 
-External D-Bus search providers, file search, calculator, browser/window search, search history, and preferences UI are deferred to later phases.
+### Phase 3 — Native GNOME Search Integration & Flicker Elimination
+- **Keyed incremental reconciliation** ([reconciler.js](src/search/reconciler.js), [resultList.js](src/resultList.js)):
+  - Composite collision-safe identity `JSON.stringify([providerId, id])` per row.
+  - Reuses existing row actors, icons, and labels for unchanged results across keystrokes (`f → fi → fir → fi → f`).
+  - Creates only new rows, destroys only removed rows, and updates changed metadata/order in place without rebuilding the list or flashing selection backgrounds.
+  - Closures bind to the row record instead of array indices, eliminating stale click targets.
+- **Stable identity-based selection:**
+  - Automatically selects the highest-ranked item for new queries.
+  - Preserves explicit manual selection by identity when late provider results arrive or reorder the list, choosing the nearest fallback if a selected item disappears.
+  - Keeps scroll position stable across incremental updates.
+- **Progressive asynchronous search controller** ([searchController.js](src/search/searchController.js)):
+  - Local application search runs immediately with zero debounce and publishes right away.
+  - Remote D-Bus providers share a lightweight `75ms` debounce and single-frame idle coalescing (`GLib.idle_add`) so slow providers never block local results.
+  - Per-provider result buckets maintain deterministic ordering (`applications` first, then GNOME's configured `sort-order`) regardless of arrival order.
+  - Per-provider `Gio.Cancellable`, query sequence checks, and subsearch tracking using full unclipped ID lists.
+  - Avoids flashing `"No results"` or collapsing height while remote providers are still pending.
+- **Dynamic GNOME search provider discovery** ([providerRegistry.js](src/search/providerRegistry.js), [remoteSearchProvider.js](src/search/remoteSearchProvider.js)):
+  - Reuses `RemoteSearch.loadRemoteSearchProviders(searchSettings)` from GNOME Shell 51 without hardcoding provider lists.
+  - Dynamically respects `org.gnome.desktop.search-providers` (`disable-external`, `disabled`, `enabled`, `sort-order`), `DefaultDisabled`, `AutoStart`, `installed-changed`, and `ParentalControlsManager`.
+  - Supports installed SearchProvider2 providers automatically (Settings, Files/Nautilus via LocalSearch, Calculator with `clipboardText` copy on activation, Calendar, Contacts, Characters, Software, Boxes, Clocks, Seahorse, Firefox, and others when enabled).
+  - Bounded `2500ms` per-provider timeout, error isolation, icon fallbacks, and single-line plain-text metadata sanitization.
+
+## Known Limitations & Requirements
+
+- File and folder search uses GNOME Files / Nautilus's existing SearchProvider2 interface, which relies on GNOME's LocalSearch index and configured indexed locations. Lumon does not run a custom indexer or modify indexing settings.
+- Calculator results rely on GNOME Calculator's provider; Lumon does not evaluate expressions locally. `clipboardText` is copied to the clipboard only when the user activates the matching result.
+- Providers with `AutoStart=false` or without an active D-Bus owner may return no results (matching GNOME Shell's own Activities Overview behavior).
+- On Wayland, GNOME Shell reloads updated extension code only after logging out and back in.
 
 ## Architecture
 
@@ -45,24 +66,32 @@ External D-Bus search providers, file search, calculator, browser/window search,
 ├── extension.js                                          # Extension lifecycle and wiring
 ├── metadata.json                                         # GNOME Shell 51 metadata
 ├── stylesheet.css                                        # Minimal native theme overrides
-├── Makefile                                              # Build, check, pack, install helpers
+├── Makefile                                              # Build, test, check, pack, install helpers
 ├── schemas/
 │   └── org.gnome.shell.extensions.lumon.gschema.xml      # GSettings schema
+├── tests/
+│   └── run_tests.js                                      # Automated GJS ESM tests (not packaged)
 └── src/
     ├── keybindings.js                                    # Global shortcut management
     ├── overlay.js                                        # St overlay, modal grab, layout, keys
     ├── positioning.js                                    # Monitor/work-area geometry & clamping
-    ├── resultList.js                                     # Scrollable native result list
+    ├── resultList.js                                     # Keyed reconciliation, scroll, transitions
     └── search/
         ├── appSearchProvider.js                          # GNOME 51 AppSearchProvider adapter
-        └── searchController.js                           # Async search coordinator
+        ├── providerRegistry.js                           # Dynamic GNOME search provider registry
+        ├── reconciler.js                                 # Pure key/reconcile/selection helpers
+        ├── remoteSearchProvider.js                       # RemoteSearchProvider wrapper & timeouts
+        └── searchController.js                           # Progressive async search coordinator
 ```
 
-## Build, Install, and Manage
+## Build, Test, Install, and Manage
 
 ```bash
-# Validate metadata, schema, and JS modules
+# Validate metadata, schema, JS syntax, and run automated GJS tests
 make check
+
+# Run only the automated GJS test suite
+make test
 
 # Compile GSettings schema
 make build
@@ -70,10 +99,10 @@ make build
 # Install locally to ~/.local/share/gnome-shell/extensions/lumon@jhakuzi
 make install
 
-# Create a distributable zip package
+# Create a distributable zip package (excludes tests/)
 make pack
 
-# Enable / disable (after GNOME Shell discovers the extension)
+# Enable / disable
 make enable
 make disable
 
@@ -82,34 +111,19 @@ make uninstall
 make clean
 ```
 
-> **Wayland note:** On Wayland, GNOME Shell reloads extension code after logging out and back in (or restarting the session).
-
 ## GSettings Configuration
 
 ```bash
 SCHEMA_DIR="$HOME/.local/share/gnome-shell/extensions/lumon@jhakuzi/schemas"
 
-# Inspect all keys
+# Inspect all Lumon keys
 gsettings --schemadir "$SCHEMA_DIR" list-recursively org.gnome.shell.extensions.lumon
 
-# Change the toggle shortcut
-gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon toggle-shortcut "['<Super>f']"
-
-# Adjust overlay width (logical pixels, 320–1600)
-gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon width 640
-
-# Monitor selection: 'current', 'primary', or 'index'
-gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon monitor-mode 'current'
-gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon monitor-index 0
-
-# Position preset: 'top', 'center', or 'custom'
-gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon position-preset 'top'
-gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon top-margin-percent 15
-
-# Horizontal/vertical offsets (logical pixels, -2000–2000)
-gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon offset-x 0
-gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon offset-y 0
+# Inspect GNOME search provider settings respected by Lumon
+gsettings list-recursively org.gnome.desktop.search-providers
 ```
+
+Lumon respects your existing `org.gnome.desktop.search-providers` settings (`disable-external`, `disabled`, `enabled`, `sort-order`) at runtime without modifying them.
 
 ## Keyboard & Mouse Controls
 
@@ -117,7 +131,7 @@ gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon offset-
 | --- | --- |
 | `Super+F` | Toggle Lumon open/closed |
 | `Up` / `Down` | Move result selection (wraps around, keeps entry focused) |
-| `Enter` | Activate selected application or system action |
+| `Enter` | Activate selected result (copies `clipboardText` when provided) |
 | `Escape` | Close Lumon and restore previous focus |
 | Mouse wheel | Scroll through results beyond 8 visible rows |
 | Left click | Activate clicked result |
@@ -131,24 +145,12 @@ Monitor GNOME Shell logs:
 journalctl --user -f -o cat /usr/bin/gnome-shell
 ```
 
-Check extension status:
-
-```bash
-gnome-extensions info lumon@jhakuzi
-```
-
-Manual Phase 2 verification checklist:
-1. Open Lumon (`Super+F`) with empty input — only the single-line search entry is shown.
-2. Search `batt` — both installed Battle.net desktop entries appear if matched by GNOME.
-3. Search `firefox` — Firefox appears with its native icon and description.
-4. Search a system action (e.g., `lock` or `suspend`) — native system action appears and activates cleanly without touching Overview.
-5. Navigate with `Up`/`Down` and confirm stationary pointer hover does not override keyboard selection.
-6. Press `Enter` or left-click — Lumon closes first, releases its modal grab, and launches or focuses the app.
-7. Rapidly type and backspace — no stale results replace newer ones; clearing input collapses the overlay.
-8. Confirm the search entry stays vertically anchored while results appear/disappear.
-9. Confirm `Escape`, `Super+F`, outside click, and repeated `disable`/`enable` cycles leave no stuck grabs or errors.
-
-## Planned Future Phases
-
-- Integrate `RemoteSearch.loadRemoteSearchProviders(searchSettings)` behind the `SearchController` provider interface.
-- Add a GTK4 / Libadwaita preferences dialog (`prefs.js`).
+Manual Phase 3 verification checklist (after Wayland session reload):
+1. Type `f` → `fi` → `fir` → `fi` → `f`: Firefox stays selected without flashing its highlight or icon.
+2. Search `batt` and `firefox`: installed apps appear immediately before remote results.
+3. Search `bluetooth`: GNOME Settings results appear with descriptions and icons.
+4. Search `125*4`: Calculator returns `500`; activating copies `500` to clipboard.
+5. Search `battlenet`: Nautilus returns indexed files/folders that open natively on activation.
+6. Toggle a provider in GNOME Settings → Search: Lumon updates immediately without duplicate providers or stale results.
+7. Move selection down with `Down` while remote results arrive: manual selection is preserved.
+8. Rapidly type, backspace, close mid-search, and reopen: no stale results, no flashing `"No results"`, no stuck grabs, and no GNOME Shell errors.
