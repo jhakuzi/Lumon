@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 const DEFAULT_REMOTE_DEBOUNCE_MS = 75;
-const DEFAULT_REMOTE_AGGREGATE_MS = 40;
+const DEFAULT_REMOTE_AGGREGATE_MS = 35;
 
 function buildSnapshotSignature(query, querySeq, isPending, items) {
     const entries = items.map(item => [
