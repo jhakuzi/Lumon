@@ -3,7 +3,7 @@ INSTALL_DIR = $(HOME)/.local/share/gnome-shell/extensions/$(UUID)
 SCHEMA_DIR = schemas
 PACKAGE = $(UUID).shell-extension.zip
 ICON_FILE = icons/hicolor/scalable/apps/uk.nachten.Lumon.svg
-JS_FILES = extension.js prefs.js src/lifecycle.js src/overlayState.js src/positioning.js src/positionMath.js src/keybindings.js src/overlay.js src/resultList.js src/preferences/generalPage.js src/preferences/positionPage.js src/preferences/positionPreviewDialog.js src/preferences/searchPage.js src/preferences/providerRow.js src/preferences/providerDiscovery.js src/preferences/aboutDialog.js src/preferences/shortcutUtils.js src/preferences/shortcutDialog.js src/search/activation.js src/search/reconciler.js src/search/viewportMath.js src/search/presentationController.js src/search/scrollbarController.js src/search/appSearchProvider.js src/search/remoteSearchProvider.js src/search/providerConfig.js src/search/queryParser.js src/search/providerRegistry.js src/search/searchController.js
+JS_FILES = extension.js prefs.js $(wildcard src/*.js src/preferences/*.js src/search/*.js)
 
 .PHONY: all schemas build test check pack install uninstall enable disable dev prefs logs doctor help clean
 
@@ -21,13 +21,31 @@ check:
 	python3 -c 'import json; json.load(open("metadata.json", encoding="utf-8"))'
 	python3 -c 'import xml.etree.ElementTree as ET; root = ET.parse("$(ICON_FILE)").getroot(); assert root.tag.endswith("svg") and root.attrib.get("viewBox") == "0 0 512 512"'
 	glib-compile-schemas --strict --dry-run $(SCHEMA_DIR)
-	@for f in $(JS_FILES); do \
-		if command -v node >/dev/null 2>&1; then \
+	@bash -n scripts/dev.sh scripts/doctor.sh scripts/logs.sh
+	@if command -v node >/dev/null 2>&1; then \
+		for f in $(JS_FILES) scripts/prefs.js tests/run_tests.js; do \
 			node --input-type=module --check < "$$f" || exit 1; \
-		else \
-			gjs -m -c "import('file://$(CURDIR)/$$f').catch(e => { if (!String(e).includes('gi://') && !String(e).includes('resource://')) { print(e); throw e; } })" >/dev/null 2>&1 || true; \
-		fi; \
-	done
+		done; \
+	else \
+		checker="$$(mktemp)"; \
+		trap 'rm -f "$$checker"' EXIT; \
+		printf '%s\n' \
+			'import GLib from "gi://GLib";' \
+			'import System from "system";' \
+			'const loop = new GLib.MainLoop(null, false);' \
+			'let failed = false;' \
+			'Promise.all(ARGV.map(path =>' \
+			'    import(GLib.filename_to_uri(GLib.canonicalize_filename(path, null), null)).catch(e => {' \
+			'        if (e instanceof SyntaxError) {' \
+			'            printerr(path + ": " + e);' \
+			'            failed = true;' \
+			'        }' \
+			'    })' \
+			')).then(() => loop.quit());' \
+			'loop.run();' \
+			'if (failed) System.exit(1);' > "$$checker"; \
+		gjs -m "$$checker" $(JS_FILES) || exit 1; \
+	fi
 	$(MAKE) test
 	@echo "Checks passed."
 
@@ -82,19 +100,19 @@ pack: build
 		$(SCHEMA_DIR)/gschemas.compiled
 
 install: build
-	rm -rf $(INSTALL_DIR)
-	mkdir -p $(INSTALL_DIR)/src/search $(INSTALL_DIR)/src/preferences $(INSTALL_DIR)/$(SCHEMA_DIR) $(INSTALL_DIR)/icons/hicolor/scalable/apps
-	cp metadata.json extension.js prefs.js stylesheet.css $(INSTALL_DIR)/
-	cp src/*.js $(INSTALL_DIR)/src/
-	cp src/search/*.js $(INSTALL_DIR)/src/search/
-	cp src/preferences/*.js $(INSTALL_DIR)/src/preferences/
-	cp $(ICON_FILE) $(INSTALL_DIR)/$(ICON_FILE)
-	cp $(SCHEMA_DIR)/org.gnome.shell.extensions.lumon.gschema.xml $(INSTALL_DIR)/$(SCHEMA_DIR)/
-	cp $(SCHEMA_DIR)/gschemas.compiled $(INSTALL_DIR)/$(SCHEMA_DIR)/
+	rm -rf "$(INSTALL_DIR)"
+	mkdir -p "$(INSTALL_DIR)/src/search" "$(INSTALL_DIR)/src/preferences" "$(INSTALL_DIR)/$(SCHEMA_DIR)" "$(INSTALL_DIR)/icons/hicolor/scalable/apps"
+	cp metadata.json extension.js prefs.js stylesheet.css "$(INSTALL_DIR)/"
+	cp src/*.js "$(INSTALL_DIR)/src/"
+	cp src/search/*.js "$(INSTALL_DIR)/src/search/"
+	cp src/preferences/*.js "$(INSTALL_DIR)/src/preferences/"
+	cp "$(ICON_FILE)" "$(INSTALL_DIR)/$(ICON_FILE)"
+	cp "$(SCHEMA_DIR)/org.gnome.shell.extensions.lumon.gschema.xml" "$(INSTALL_DIR)/$(SCHEMA_DIR)/"
+	cp "$(SCHEMA_DIR)/gschemas.compiled" "$(INSTALL_DIR)/$(SCHEMA_DIR)/"
 	@echo "Installed $(UUID) to $(INSTALL_DIR)"
 
 uninstall:
-	rm -rf $(INSTALL_DIR)
+	rm -rf "$(INSTALL_DIR)"
 	@echo "Removed $(INSTALL_DIR)"
 
 enable:

@@ -30,17 +30,35 @@ fail() {
     fi
 }
 
+get_version_detail() {
+    local cmd="$1"
+    local mode="${2:-}"
+
+    case "$mode" in
+        --version)
+            "$cmd" --version 2>/dev/null | head -n 1 || true
+            ;;
+        version)
+            "$cmd" version 2>/dev/null | head -n 1 || true
+            ;;
+        zip)
+            "$cmd" -v 2>/dev/null | grep -m 1 '^This is Zip' || true
+            ;;
+        *)
+            printf ''
+            ;;
+    esac
+}
+
 check_cmd() {
     local label="$1"
     local cmd="$2"
-    local version_cmd="${3:-}"
+    local version_mode="${3:-}"
     local hint="${4:-}"
 
     if command -v "$cmd" >/dev/null 2>&1; then
         local detail=""
-        if [ -n "$version_cmd" ]; then
-            detail="$(eval "$version_cmd" 2>/dev/null | head -n 1 || true)"
-        fi
+        detail="$(get_version_detail "$cmd" "$version_mode")"
         if [ -n "$detail" ]; then
             pass "$label ($detail)"
         else
@@ -54,14 +72,12 @@ check_cmd() {
 check_optional_cmd() {
     local label="$1"
     local cmd="$2"
-    local version_cmd="${3:-}"
+    local version_mode="${3:-}"
     local hint="${4:-}"
 
     if command -v "$cmd" >/dev/null 2>&1; then
         local detail=""
-        if [ -n "$version_cmd" ]; then
-            detail="$(eval "$version_cmd" 2>/dev/null | head -n 1 || true)"
-        fi
+        detail="$(get_version_detail "$cmd" "$version_mode")"
         if [ -n "$detail" ]; then
             pass "$label ($detail)"
         else
@@ -75,11 +91,12 @@ check_optional_cmd() {
 printf 'Lumon — Development Environment Check\n'
 
 printf '\nRequired build & test dependencies:\n'
-check_cmd "glib-compile-schemas" "glib-compile-schemas" "glib-compile-schemas --version" "Install with: sudo dnf install glib2-devel"
+check_cmd "glib-compile-schemas" "glib-compile-schemas" "--version" "Install with: sudo dnf install glib2-devel"
 check_cmd "gsettings" "gsettings" "" "Install with: sudo dnf install glib2"
-check_cmd "gjs" "gjs" "gjs --version" "Install with: sudo dnf install gjs"
-check_cmd "python3" "python3" "python3 --version" "Install with: sudo dnf install python3"
-check_cmd "zip" "zip" "zip -v | head -n 1" "Install with: sudo dnf install zip"
+check_cmd "gdbus" "gdbus" "" "Install with: sudo dnf install glib2"
+check_cmd "gjs" "gjs" "--version" "Install with: sudo dnf install gjs"
+check_cmd "python3" "python3" "--version" "Install with: sudo dnf install python3"
+check_cmd "zip" "zip" "zip" "Install with: sudo dnf install zip"
 
 if [ -f "$METADATA_FILE" ] && command -v python3 >/dev/null 2>&1; then
     if python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert d.get("uuid") == "lumon@jhakuzi"' "$METADATA_FILE" >/dev/null 2>&1; then
@@ -102,7 +119,7 @@ else
 fi
 
 printf '\nRequired nested-session & preferences dependencies:\n'
-check_cmd "gnome-shell" "gnome-shell" "gnome-shell --version" "Install with: sudo dnf install gnome-shell"
+check_cmd "gnome-shell" "gnome-shell" "--version" "Install with: sudo dnf install gnome-shell"
 
 if command -v rpm >/dev/null 2>&1 && rpm -q mutter >/dev/null 2>&1; then
     pass "mutter ($(rpm -q mutter))"
@@ -121,7 +138,7 @@ else
 fi
 
 check_cmd "dbus-run-session" "dbus-run-session" "" "Install with: sudo dnf install dbus-daemon"
-check_cmd "gnome-extensions" "gnome-extensions" "gnome-extensions version" "Install with: sudo dnf install gnome-shell"
+check_cmd "gnome-extensions" "gnome-extensions" "version" "Install with: sudo dnf install gnome-shell"
 
 if command -v gjs >/dev/null 2>&1; then
     GTK_VER="$(gjs -c '
@@ -156,9 +173,9 @@ else
 fi
 
 printf '\nOptional development dependencies:\n'
-check_optional_cmd "node (fast JS syntax check)" "node" "node --version" "Optional: sudo dnf install nodejs"
-check_optional_cmd "journalctl (make logs)" "journalctl" "journalctl --version | head -n 1" "Optional: provided by systemd"
+check_optional_cmd "node (fast JS syntax check)" "node" "--version" "Optional: sudo dnf install nodejs"
+check_optional_cmd "journalctl (make logs)" "journalctl" "--version" "Optional: provided by systemd"
 check_optional_cmd "dconf" "dconf" "" "Optional: sudo dnf install dconf"
 
 printf '\nSummary: %d passed, %d warning(s), %d failed\n' "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT"
-exit 0
+[ "$FAIL_COUNT" -eq 0 ]

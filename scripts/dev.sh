@@ -14,7 +14,7 @@ die() {
 }
 
 # Validate required tools
-for cmd in gnome-shell dbus-run-session glib-compile-schemas gnome-extensions; do
+for cmd in gnome-shell dbus-run-session glib-compile-schemas gnome-extensions gdbus; do
     command -v "$cmd" >/dev/null 2>&1 || die "$cmd is required. Run 'make doctor' for installation hints."
 done
 
@@ -31,29 +31,39 @@ if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
 fi
 
 case "$DEV_SHORTCUT" in
-    *"'"*|*$'\n'*|*$'\r'*)
-        die "LUMON_DEV_SHORTCUT must not contain single quotes or newlines."
+    *"'"*|*'\'*|*$'\n'*|*$'\r'*)
+        die "LUMON_DEV_SHORTCUT must not contain single quotes, backslashes, or newlines."
         ;;
 esac
 
 case "$DEV_THEME" in
-    *"'"*|*$'\n'*|*$'\r'*)
-        die "LUMON_DEV_THEME must not contain single quotes or newlines."
+    *"'"*|*'\'*|*$'\n'*|*$'\r'*)
+        die "LUMON_DEV_THEME must not contain single quotes, backslashes, or newlines."
         ;;
 esac
 
 ENABLED_EXTENSIONS="['$UUID']"
 THEME_KEYFILE_SECTION=""
+LOCAL_USER_THEME_DIR=""
+LOCAL_THEME_DIR=""
 
 if [ -n "$DEV_THEME" ]; then
-    if [ ! -d "/usr/share/gnome-shell/extensions/$USER_THEME_UUID" ] &&
-       [ ! -d "$HOME/.local/share/gnome-shell/extensions/$USER_THEME_UUID" ]; then
+    if [ -d "/usr/share/gnome-shell/extensions/$USER_THEME_UUID" ]; then
+        LOCAL_USER_THEME_DIR=""
+    elif [ -d "$HOME/.local/share/gnome-shell/extensions/$USER_THEME_UUID" ]; then
+        LOCAL_USER_THEME_DIR="$HOME/.local/share/gnome-shell/extensions/$USER_THEME_UUID"
+    else
         die "LUMON_DEV_THEME requires the User Themes extension ($USER_THEME_UUID)."
     fi
 
-    if [ ! -f "/usr/share/themes/$DEV_THEME/gnome-shell/gnome-shell.css" ] &&
-       [ ! -f "$HOME/.local/share/themes/$DEV_THEME/gnome-shell/gnome-shell.css" ]; then
-        die "Shell theme '$DEV_THEME' not found under /usr/share/themes or ~/.local/share/themes."
+    if [ -f "/usr/share/themes/$DEV_THEME/gnome-shell/gnome-shell.css" ]; then
+        LOCAL_THEME_DIR=""
+    elif [ -f "$HOME/.local/share/themes/$DEV_THEME/gnome-shell/gnome-shell.css" ]; then
+        LOCAL_THEME_DIR="$HOME/.local/share/themes/$DEV_THEME"
+    elif [ -f "$HOME/.themes/$DEV_THEME/gnome-shell/gnome-shell.css" ]; then
+        LOCAL_THEME_DIR="$HOME/.themes/$DEV_THEME"
+    else
+        die "Shell theme '$DEV_THEME' not found under /usr/share/themes, ~/.local/share/themes, or ~/.themes."
     fi
 
     ENABLED_EXTENSIONS="['$USER_THEME_UUID', '$UUID']"
@@ -163,6 +173,15 @@ cp "$REPO_ROOT/schemas/org.gnome.shell.extensions.lumon.gschema.xml" "$EXT_DIR/s
 cp "$REPO_ROOT/schemas/gschemas.compiled" "$EXT_DIR/schemas/"
 cp "$REPO_ROOT/icons/hicolor/scalable/apps/uk.nachten.Lumon.svg" "$EXT_DIR/icons/hicolor/scalable/apps/"
 
+# Expose user-local User Themes extension and shell theme inside XDG_DATA_HOME.
+if [ -n "$LOCAL_USER_THEME_DIR" ]; then
+    ln -s "$LOCAL_USER_THEME_DIR" "$DEV_DATA/gnome-shell/extensions/$USER_THEME_UUID"
+fi
+if [ -n "$LOCAL_THEME_DIR" ]; then
+    mkdir -p "$DEV_DATA/themes"
+    ln -s "$LOCAL_THEME_DIR" "$DEV_DATA/themes/$DEV_THEME"
+fi
+
 # Isolated keyfile settings backend — does not touch host dconf/GSettings
 cat > "$DEV_CONFIG/glib-2.0/settings/keyfile" <<EOF
 [org/gnome/shell]
@@ -225,14 +244,19 @@ dbus-run-session -- sh -c '
                 --object-path /org/gnome/Shell/Extensions \
                 --method org.gnome.Shell.Extensions.ListExtensions >/dev/null 2>&1; then
                 if [ -n "$THEME_UUID" ]; then
-                    gnome-extensions enable "$THEME_UUID" >/dev/null 2>&1 || true
+                    if ! gnome-extensions enable "$THEME_UUID"; then
+                        printf "Warning: Failed to enable %s in nested session.\n" "$THEME_UUID" >&2
+                    fi
                 fi
-                gnome-extensions enable "$UUID" >/dev/null 2>&1 || true
+                if ! gnome-extensions enable "$UUID"; then
+                    printf "Warning: Failed to enable %s in nested session.\n" "$UUID" >&2
+                fi
                 exit 0
             fi
             sleep 0.25
             i=$((i + 1))
         done
+        printf "Warning: Timed out waiting for org.gnome.Shell.Extensions in nested session.\n" >&2
     ) &
     HELPER_PID=$!
 
