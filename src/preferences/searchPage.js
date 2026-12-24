@@ -6,6 +6,7 @@ import Gtk from 'gi://Gtk';
 import {
     MAX_RESULTS_PER_PROVIDER,
     MIN_RESULTS_PER_PROVIDER,
+    computeReorderTarget,
     reorderProviderList,
     toggleDisabledProvider,
 } from '../search/providerConfig.js';
@@ -50,7 +51,12 @@ function openGnomeSearchSettings() {
 }
 
 /**
- * Builds Lumon's native Libadwaita Search preferences page.
+ * Builds Lumon's native Libadwaita Search preferences page across five clear groups:
+ *   1. Search Settings
+ *   2. Built-in Providers (hidden when following GNOME settings)
+ *   3. External Providers (hidden when following GNOME settings)
+ *   4. Results
+ *   5. Search Prefixes
  *
  * Strictly GTK4/GDK4/Libadwaita/Gio only — never imports GNOME Shell runtime modules.
  */
@@ -59,15 +65,16 @@ export function createSearchPage({settings, window, gettext: _}) {
     let providerRows = [];
     let providerCleanups = [];
     let currentPlan = {all: [], activeIds: []};
+    let pendingFocusProviderId = null;
 
     const page = new Adw.PreferencesPage({
         title: _('Search'),
         icon_name: 'system-search-symbolic',
     });
 
-    // 1. Search Providers group
-    const providersGroup = new Adw.PreferencesGroup({
-        title: _('Search Providers'),
+    // 1. Search Settings group
+    const searchSettingsGroup = new Adw.PreferencesGroup({
+        title: _('Search Settings'),
     });
 
     const followRow = new Adw.SwitchRow({
@@ -80,7 +87,7 @@ export function createSearchPage({settings, window, gettext: _}) {
         'active',
         Gio.SettingsBindFlags.DEFAULT,
     );
-    providersGroup.add(followRow);
+    searchSettingsGroup.add(followRow);
 
     const hasControlCenter = Boolean(GLib.find_program_in_path('gnome-control-center'));
     const openGnomeRow = new Adw.ActionRow({
@@ -103,34 +110,55 @@ export function createSearchPage({settings, window, gettext: _}) {
         });
         signalCleanups.push(() => openGnomeRow.disconnect(openId));
     }
-    providersGroup.add(openGnomeRow);
+    searchSettingsGroup.add(openGnomeRow);
+    page.add(searchSettingsGroup);
 
-    // Local provider switches (shown only when custom provider configuration is active)
+    // 2. Built-in Providers group (hidden when following GNOME settings)
+    const builtInGroup = new Adw.PreferencesGroup({
+        title: _('Built-in Providers'),
+    });
+
     const appsRow = new Adw.SwitchRow({
         title: _('Applications'),
         subtitle: _('Search installed applications'),
     });
+    appsRow.add_prefix(new Gtk.Image({
+        icon_name: 'view-app-grid-symbolic',
+        pixel_size: 24,
+        valign: Gtk.Align.CENTER,
+    }));
     settings.bind(
         'search-applications',
         appsRow,
         'active',
         Gio.SettingsBindFlags.DEFAULT,
     );
-    providersGroup.add(appsRow);
+    builtInGroup.add(appsRow);
 
     const systemActionsRow = new Adw.SwitchRow({
         title: _('System Actions'),
         subtitle: _('Search for actions such as locking or powering off'),
     });
+    systemActionsRow.add_prefix(new Gtk.Image({
+        icon_name: 'system-shutdown-symbolic',
+        pixel_size: 24,
+        valign: Gtk.Align.CENTER,
+    }));
     settings.bind(
         'search-system-actions',
         systemActionsRow,
         'active',
         Gio.SettingsBindFlags.DEFAULT,
     );
-    providersGroup.add(systemActionsRow);
+    builtInGroup.add(systemActionsRow);
+    page.add(builtInGroup);
 
-    page.add(providersGroup);
+    // 3. External Providers group (hidden when following GNOME settings)
+    const externalGroup = new Adw.PreferencesGroup({
+        title: _('External Providers'),
+        description: _('Drag providers to change their search order.'),
+    });
+    page.add(externalGroup);
 
     const clearDynamicRows = () => {
         for (const fn of providerCleanups)
@@ -138,7 +166,7 @@ export function createSearchPage({settings, window, gettext: _}) {
         providerCleanups = [];
 
         for (const row of providerRows)
-            providersGroup.remove(row);
+            externalGroup.remove(row);
         providerRows = [];
     };
 
@@ -146,11 +174,13 @@ export function createSearchPage({settings, window, gettext: _}) {
         clearDynamicRows();
 
         const followGnome = settings.get_boolean('follow-gnome-search-settings');
-        appsRow.set_visible(!followGnome);
-        systemActionsRow.set_visible(!followGnome);
+        builtInGroup.set_visible(!followGnome);
+        externalGroup.set_visible(!followGnome);
 
-        if (followGnome)
+        if (followGnome) {
+            pendingFocusProviderId = null;
             return;
+        }
 
         currentPlan = discoverRemoteProviders(settings);
         const list = currentPlan.all;
@@ -160,8 +190,9 @@ export function createSearchPage({settings, window, gettext: _}) {
                 title: _('No external search providers found'),
                 sensitive: false,
             });
-            providersGroup.add(emptyRow);
+            externalGroup.add(emptyRow);
             providerRows.push(emptyRow);
+            pendingFocusProviderId = null;
             return;
         }
 
@@ -176,7 +207,20 @@ export function createSearchPage({settings, window, gettext: _}) {
             settings.set_strv('disabled-providers', next);
         };
 
-        const handleMove = (fromIndex, toIndex) => {
+        const handleMove = (fromIndex, toIndex, {preserveFocus = false} = {}) => {
+            if (fromIndex < 0 || fromIndex >= list.length ||
+                toIndex < 0 || toIndex >= list.length ||
+                fromIndex === toIndex) {
+                return;
+            }
+            if (list[fromIndex]?.gnomeAllowed === false ||
+                list[toIndex]?.gnomeAllowed === false) {
+                return;
+            }
+
+            if (preserveFocus)
+                pendingFocusProviderId = list[fromIndex].id;
+
             const nextOrder = reorderProviderList(
                 visibleIds,
                 settings.get_strv('provider-order'),
@@ -191,23 +235,37 @@ export function createSearchPage({settings, window, gettext: _}) {
             const toIndex = visibleIds.indexOf(targetId);
             if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex)
                 return;
-            handleMove(fromIndex, toIndex);
+            handleMove(fromIndex, toIndex, {preserveFocus: false});
         };
 
+        let rowToFocus = null;
         for (let i = 0; i < list.length; i++) {
+            const provider = list[i];
+            const upTarget = computeReorderTarget(list, i, -1);
+            const downTarget = computeReorderTarget(list, i, 1);
+
             const {row, cleanup} = createProviderRow({
-                provider: list[i],
+                provider,
                 index: i,
-                count: list.length,
+                upTarget,
+                downTarget,
                 interactive: true,
                 onToggle: handleToggle,
                 onMove: handleMove,
                 onDropReorder: handleDropReorder,
                 gettext: _,
             });
-            providersGroup.add(row);
+            externalGroup.add(row);
             providerRows.push(row);
             providerCleanups.push(cleanup);
+
+            if (pendingFocusProviderId && provider.id === pendingFocusProviderId)
+                rowToFocus = row;
+        }
+
+        if (rowToFocus) {
+            pendingFocusProviderId = null;
+            rowToFocus.grab_focus();
         }
     };
 
@@ -220,7 +278,7 @@ export function createSearchPage({settings, window, gettext: _}) {
     signalCleanups.push(stopWatching);
     rebuildProviders();
 
-    // 2. Results group
+    // 4. Results group
     const resultsGroup = new Adw.PreferencesGroup({
         title: _('Results'),
     });
@@ -243,13 +301,13 @@ export function createSearchPage({settings, window, gettext: _}) {
     resultsGroup.add(maxPerProviderRow);
     page.add(resultsGroup);
 
-    // 3. Search Prefixes group
+    // 5. Search Prefixes group
     const prefixesGroup = new Adw.PreferencesGroup({
         title: _('Search Prefixes'),
     });
 
     const prefixesSwitchRow = new Adw.SwitchRow({
-        title: _('Search Prefixes'),
+        title: _('Enable Search Prefixes'),
         subtitle: _('Use special characters to search specific categories'),
     });
     settings.bind(
@@ -266,12 +324,39 @@ export function createSearchPage({settings, window, gettext: _}) {
         expanded: false,
     });
 
+    const badgeSizeGroup = new Gtk.SizeGroup({
+        mode: Gtk.SizeGroupMode.BOTH,
+    });
+
     for (const item of PREFIX_LIST) {
         const row = new Adw.ActionRow({
-            title: `${item.prefix}  ${_(item.label)}`,
+            title: _(item.label),
             subtitle: item.example,
             activatable: false,
         });
+        row.update_property(
+            [Gtk.AccessibleProperty.DESCRIPTION],
+            [`${_('Prefix')} ${item.prefix}: ${_(item.label)}, ${item.example}`],
+        );
+
+        const badge = new Gtk.Box({
+            css_classes: ['card'],
+            halign: Gtk.Align.CENTER,
+            valign: Gtk.Align.CENTER,
+        });
+        badge.append(new Gtk.Label({
+            label: item.prefix,
+            css_classes: ['monospace', 'heading'],
+            halign: Gtk.Align.CENTER,
+            valign: Gtk.Align.CENTER,
+            margin_top: 4,
+            margin_bottom: 4,
+            margin_start: 8,
+            margin_end: 8,
+        }));
+        badgeSizeGroup.add_widget(badge);
+        row.add_prefix(badge);
+
         prefixesExpander.add_row(row);
     }
 
