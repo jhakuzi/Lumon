@@ -23,12 +23,27 @@ function sanitizeSingleLine(value) {
  * touches Main.overview.
  */
 export class AppSearchProvider {
-    constructor() {
+    constructor({searchApplications = true, searchSystemActions = true} = {}) {
         this.id = 'applications';
         this.isRemote = false;
+        this._searchApplications = Boolean(searchApplications);
+        this._searchSystemActions = Boolean(searchSystemActions);
         this._provider = new AppDisplay.AppSearchProvider();
         this._appSys = Shell.AppSystem.get_default();
         this._systemActions = SystemActions.getDefault();
+    }
+
+    get searchApplications() {
+        return this._searchApplications;
+    }
+
+    get searchSystemActions() {
+        return this._searchSystemActions;
+    }
+
+    setOptions({searchApplications = true, searchSystemActions = true} = {}) {
+        this._searchApplications = Boolean(searchApplications);
+        this._searchSystemActions = Boolean(searchSystemActions);
     }
 
     /**
@@ -39,11 +54,17 @@ export class AppSearchProvider {
      * @param {string[]} terms Tokenized search terms.
      * @param {Gio.Cancellable} cancellable Cancellation handle for the request.
      * @param {string[]|null} [previousIds=null] Previous IDs for subsearch refinement.
+     * @param {{localFilter?: string|null}} [options={}] Optional per-query local filter.
      * @returns {Promise<{ids: string[], items: object[]}>}
      */
-    async search(terms, cancellable, previousIds = null) {
+    async search(terms, cancellable, previousIds = null, options = {}) {
+        const allowApps = this._searchApplications;
+        const allowActions = options?.localFilter === 'apps-only'
+            ? false
+            : this._searchSystemActions;
+
         if (!this._provider || !this._appSys || !this._systemActions ||
-            cancellable?.is_cancelled()) {
+            (!allowApps && !allowActions) || cancellable?.is_cancelled()) {
             return {ids: [], items: []};
         }
 
@@ -54,18 +75,24 @@ export class AppSearchProvider {
         if (cancellable?.is_cancelled() || !Array.isArray(rawIds) || rawIds.length === 0)
             return {ids: [], items: []};
 
-        // Keep full valid ID set for subsearch while capping rendered metadata.
+        // Keep full valid ID set for subsearch while filtering disabled local
+        // categories BEFORE applying display limits so disabled types never
+        // consume visible result slots.
         const fullValidIds = rawIds.filter(
             id => typeof id === 'string' &&
                 (!id.endsWith('.desktop') || this._appSys.lookup_app(id) !== null),
         );
 
-        if (fullValidIds.length === 0)
-            return {ids: [], items: []};
+        const filteredIds = fullValidIds.filter(id =>
+            id.endsWith('.desktop') ? allowApps : allowActions,
+        );
+
+        if (filteredIds.length === 0)
+            return {ids: fullValidIds, items: []};
 
         const displayIds = this._provider.filterResults
-            ? this._provider.filterResults(fullValidIds, MAX_DISPLAY_RESULTS)
-            : fullValidIds.slice(0, MAX_DISPLAY_RESULTS);
+            ? this._provider.filterResults(filteredIds, MAX_DISPLAY_RESULTS)
+            : filteredIds.slice(0, MAX_DISPLAY_RESULTS);
 
         if (displayIds.length === 0)
             return {ids: fullValidIds, items: []};

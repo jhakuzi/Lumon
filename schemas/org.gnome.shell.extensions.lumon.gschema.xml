@@ -99,5 +99,48 @@
       <summary>Vertical offset</summary>
       <description>Vertical offset from the computed overlay position in logical pixels.</description>
     </key>
+
+    <key name="follow-gnome-search-settings" type="b">
+      <default>true</default>
+      <summary>Follow GNOME search settings</summary>
+      <description>Use the search providers and ordering configured in GNOME Settings.</description>
+    </key>
+
+    <key name="search-applications" type="b">
+      <default>true</default>
+      <summary>Search applications</summary>
+      <description>Include installed desktop and Flatpak applications when custom provider settings are enabled.</description>
+    </key>
+
+    <key name="search-system-actions" type="b">
+      <default>true</default>
+      <summary>Search system actions</summary>
+      <description>Include GNOME system actions such as Lock or Power Off when custom provider settings are enabled.</description>
+    </key>
+
+    <key name="disabled-providers" type="as">
+      <default>[]</default>
+      <summary>Disabled search providers</summary>
+      <description>Stable provider identifiers disabled specifically in Lumon when custom provider settings are enabled.</description>
+    </key>
+
+    <key name="provider-order" type="as">
+      <default>[]</default>
+      <summary>Custom search provider order</summary>
+      <description>Ordered list of stable remote search provider identifiers used when custom provider settings are enabled. An empty list follows GNOME order.</description>
+    </key>
+
+    <key name="max-results-per-provider" type="i">
+      <range min="1" max="20"/>
+      <default>5</default>
+      <summary>Maximum results per provider</summary>
+      <description>Maximum number of results contributed by each external search provider.</description>
+    </key>
+
+    <key name="enable-search-prefixes" type="b">
+      <default>false</default>
+      <summary>Enable search prefixes</summary>
+      <description>Allow leading prefix characters (@, /, =, :) to target specific search categories.</description>
+    </key>
   </schema>
 </schemalist>

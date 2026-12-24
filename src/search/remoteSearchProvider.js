@@ -2,9 +2,12 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 
+import {
+    DEFAULT_MAX_RESULTS_PER_PROVIDER,
+    clampMaxResultsPerProvider,
+} from './providerConfig.js';
 import {makeResultKey} from './reconciler.js';
 
-const MAX_DISPLAY_RESULTS = 5;
 const REQUEST_TIMEOUT_MS = 2500;
 
 function sanitizeSingleLine(value) {
@@ -20,12 +23,22 @@ function sanitizeSingleLine(value) {
  * validation, icon fallbacks, and clipboardText handling on activation.
  */
 export class RemoteSearchProviderAdapter {
-    constructor(rawProvider) {
+    constructor(rawProvider, {maxResults = DEFAULT_MAX_RESULTS_PER_PROVIDER} = {}) {
         this._raw = rawProvider;
         this.id = String(rawProvider?.id ?? '');
         this.displayName = sanitizeSingleLine(rawProvider?.appInfo?.get_name?.()) || this.id;
+        this.defaultEnabled = rawProvider?.defaultEnabled !== false;
         this.isRemote = true;
+        this._maxResults = clampMaxResultsPerProvider(maxResults);
         this._loggedFailure = false;
+    }
+
+    get maxResults() {
+        return this._maxResults;
+    }
+
+    setMaxResults(limit) {
+        this._maxResults = clampMaxResultsPerProvider(limit);
     }
 
     /**
@@ -82,8 +95,8 @@ export class RemoteSearchProviderAdapter {
                 return {ids: [], items: [], ok: true};
 
             const displayIds = typeof this._raw.filterResults === 'function'
-                ? this._raw.filterResults(fullIds, MAX_DISPLAY_RESULTS)
-                : fullIds.slice(0, MAX_DISPLAY_RESULTS);
+                ? this._raw.filterResults(fullIds, this._maxResults)
+                : fullIds.slice(0, this._maxResults);
 
             const validDisplayIds = Array.isArray(displayIds)
                 ? displayIds.filter(id => typeof id === 'string' && id.length > 0)
