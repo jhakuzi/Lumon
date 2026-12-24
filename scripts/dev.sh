@@ -75,13 +75,76 @@ DEV_CONFIG="$DEV_ROOT/config"
 DEV_CACHE="$DEV_ROOT/cache"
 DEV_STATE="$DEV_ROOT/state"
 EXT_DIR="$DEV_DATA/gnome-shell/extensions/$UUID"
+SESSION_PID=""
+CLEANED_UP=0
+SIGNAL_EXIT_CODE=""
+
+is_safe_dev_root() {
+    local target="${1:-}"
+    local parent="${2:-}"
+
+    [ -n "$target" ] && [ -n "$parent" ] || return 1
+    [ "$target" != "/" ] && [ "$target" != "$REPO_ROOT" ] && [ "$target" != "$parent" ] || return 1
+    [ -d "$target" ] && [ ! -L "$target" ] || return 1
+    [ "$(dirname "$target")" = "$parent" ] || return 1
+
+    case "$(basename "$target")" in
+        dev.*) ;;
+        *) return 1 ;;
+    esac
+
+    return 0
+}
+
+stop_owned_session() {
+    local pid="${SESSION_PID:-}"
+    [ -n "$pid" ] || return 0
+
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || true
+
+        local i=0
+        while [ "$i" -lt 50 ]; do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+            i=$((i + 1))
+        done
+
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    fi
+
+    wait "$pid" 2>/dev/null || true
+    SESSION_PID=""
+}
 
 cleanup() {
-    if [ -n "${DEV_ROOT:-}" ] && [ -d "$DEV_ROOT" ]; then
-        rm -rf "$DEV_ROOT"
+    if [ "$CLEANED_UP" -ne 0 ]; then
+        return 0
+    fi
+    CLEANED_UP=1
+
+    stop_owned_session
+
+    if is_safe_dev_root "${DEV_ROOT:-}" "${BUILD_PARENT:-}"; then
+        rm -rf -- "$DEV_ROOT"
     fi
 }
-trap cleanup EXIT INT TERM
+
+on_signal() {
+    local code="$1"
+    if [ -z "$SIGNAL_EXIT_CODE" ]; then
+        SIGNAL_EXIT_CODE="$code"
+    fi
+
+    cleanup
+    exit "$SIGNAL_EXIT_CODE"
+}
+
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 mkdir -p \
     "$EXT_DIR/src/search" \
@@ -130,19 +193,22 @@ printf '  Dev shortcut: %s (override with LUMON_DEV_SHORTCUT=...)\n' "$DEV_SHORT
 printf '  Shell theme:  %s (override with LUMON_DEV_THEME=...)\n' "${DEV_THEME:-default (Adwaita)}"
 printf '  Close the nested window or press Ctrl+C to exit.\n\n'
 
-# Run nested compositor inside its own isolated D-Bus session
-exec dbus-run-session -- sh -c '
+# Run nested compositor inside its own isolated D-Bus session without exec so
+# the parent EXIT/INT/TERM traps remain active to reap children and remove $DEV_ROOT.
+dbus-run-session -- sh -c '
     UUID="$1"
     THEME_UUID="$2"
     SHELL_PID=""
     HELPER_PID=""
+    STOPPED=0
 
     stop_session() {
-        if [ -n "$HELPER_PID" ]; then
-            kill "$HELPER_PID" 2>/dev/null || true
+        STOPPED=1
+        if [ -n "$HELPER_PID" ] && kill -0 "$HELPER_PID" 2>/dev/null; then
+            kill -TERM "$HELPER_PID" 2>/dev/null || true
         fi
-        if [ -n "$SHELL_PID" ]; then
-            kill "$SHELL_PID" 2>/dev/null || true
+        if [ -n "$SHELL_PID" ] && kill -0 "$SHELL_PID" 2>/dev/null; then
+            kill -TERM "$SHELL_PID" 2>/dev/null || true
         fi
     }
     trap stop_session INT TERM
@@ -170,9 +236,35 @@ exec dbus-run-session -- sh -c '
     ) &
     HELPER_PID=$!
 
-    wait "$SHELL_PID"
-    STATUS=$?
-    kill "$HELPER_PID" 2>/dev/null || true
+    STATUS=0
+    while true; do
+        if wait "$SHELL_PID"; then
+            STATUS=0
+            break
+        else
+            STATUS=$?
+        fi
+        if ! kill -0 "$SHELL_PID" 2>/dev/null; then
+            break
+        fi
+    done
+
+    if [ -n "$HELPER_PID" ] && kill -0 "$HELPER_PID" 2>/dev/null; then
+        kill -TERM "$HELPER_PID" 2>/dev/null || true
+    fi
     wait "$HELPER_PID" 2>/dev/null || true
+
+    if [ "$STOPPED" -ne 0 ] && [ "$STATUS" -eq 0 ]; then
+        STATUS=143
+    fi
     exit "$STATUS"
-' sh "$UUID" "${DEV_THEME:+$USER_THEME_UUID}"
+' sh "$UUID" "${DEV_THEME:+$USER_THEME_UUID}" &
+SESSION_PID=$!
+
+set +e
+wait "$SESSION_PID"
+SESSION_STATUS=$?
+set -e
+SESSION_PID=""
+
+exit "${SIGNAL_EXIT_CODE:-$SESSION_STATUS}"

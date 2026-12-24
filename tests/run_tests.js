@@ -2198,6 +2198,24 @@ async function main() {
             'approved phrase must appear italicized with exact wording and punctuation',
         );
     });
+
+    await runTest('scripts/dev.sh cleans up isolated staging dirs and preserves exit codes (LUM-009)', async () => {
+        const scriptPath = GLib.build_filenamev([GLib.get_current_dir(), 'tests', 'test_dev_sh.sh']);
+        const proc = Gio.Subprocess.new(
+            ['bash', scriptPath],
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+        );
+        const [, stdout, stderr] = await new Promise((resolve, reject) => {
+            proc.communicate_utf8_async(null, null, (source, res) => {
+                try {
+                    resolve(source.communicate_utf8_finish(res));
+                } catch (e) {
+                    reject(e);
+                }
+            });
+        });
+        assert(proc.get_successful(), `test_dev_sh.sh failed:\n${stdout}\n${stderr}`);
+    });
 }
 
 const loop = new GLib.MainLoop(null, false);
