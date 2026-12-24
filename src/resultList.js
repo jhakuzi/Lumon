@@ -12,6 +12,8 @@ import {
 import {
     DEFAULT_MAX_VISIBLE_RESULTS,
     clampVisibleResults,
+    computeDefaultScrollValue,
+    computeNextLogicalIndex,
     computeScrollTarget,
     computeViewportHeight,
 } from './search/viewportMath.js';
@@ -39,10 +41,12 @@ export class ResultList {
         onActivate,
         maxVisibleResults = DEFAULT_MAX_VISIBLE_RESULTS,
         showDescriptions = true,
+        expandDirection = 'down',
     } = {}) {
         this._onActivate = onActivate ?? null;
         this._maxVisibleResults = clampVisibleResults(maxVisibleResults);
         this._showDescriptions = Boolean(showDescriptions);
+        this._expandDirection = expandDirection === 'up' ? 'up' : 'down';
         this._rowMap = new Map();
         this._records = [];
         this._exitingRows = [];
@@ -60,6 +64,10 @@ export class ResultList {
         this._targetHeight = 0;
         this._isClearing = false;
         this._scrollTargetValue = null;
+        this._pinScrollToDefault = true;
+        this._pendingKeepSelectionVisible = false;
+        this._vadjUpperChangedId = 0;
+        this._vadjPageSizeChangedId = 0;
         this._lastScrollPointerX = null;
         this._lastScrollPointerY = null;
         this._targetScrollbarOpacity = 0;
@@ -74,7 +82,9 @@ export class ResultList {
 
         this.actor = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
-            style_class: 'lumon-results-container',
+            style_class: this._expandDirection === 'up'
+                ? 'lumon-results-container lumon-results-container-up'
+                : 'lumon-results-container',
             clip_to_allocation: true,
             height: 0,
             visible: false,
@@ -99,10 +109,37 @@ export class ResultList {
         this._scrollView.set_child(this._listBox);
 
         this._scrollEventId = this._scrollView.connect('scroll-event', () => {
+            this._pinScrollToDefault = false;
+            this._pendingKeepSelectionVisible = false;
             this._cancelScrollTransition();
             this._scrollbarController?.onUserScroll();
             return Clutter.EVENT_PROPAGATE;
         });
+
+        const vadjustment = this._scrollView.vadjustment;
+        if (vadjustment) {
+            const onAdjustBoundsChanged = () => {
+                if (this._expandDirection !== 'up')
+                    return;
+
+                if (this._pinScrollToDefault) {
+                    const target = computeDefaultScrollValue({
+                        expandDirection: 'up',
+                        upper: vadjustment.upper,
+                        pageSize: vadjustment.page_size,
+                    });
+                    if (Math.abs(vadjustment.get_value() - target) > 0.5) {
+                        this._cancelScrollTransition();
+                        vadjustment.set_value(target);
+                    }
+                } else if (this._pendingKeepSelectionVisible && this._manualSelection) {
+                    this._pendingKeepSelectionVisible = false;
+                    this._ensureSelectedVisible({revealScrollbar: false});
+                }
+            };
+            this._vadjUpperChangedId = vadjustment.connect('notify::upper', onAdjustBoundsChanged);
+            this._vadjPageSizeChangedId = vadjustment.connect('notify::page-size', onAdjustBoundsChanged);
+        }
 
         this._initScrollbarController();
 
@@ -148,6 +185,8 @@ export class ResultList {
         if (this._vscroll) {
             this._vscroll.set_opacity(0);
             this._vscrollDragStartId = this._vscroll.connect('scroll-start', () => {
+                this._pinScrollToDefault = false;
+                this._pendingKeepSelectionVisible = false;
                 this._scrollbarController?.onDragStart();
             });
             this._vscrollDragStopId = this._vscroll.connect('scroll-stop', () => {
@@ -250,6 +289,37 @@ export class ResultList {
         return this.actor ? this.actor.visible : false;
     }
 
+    get expandDirection() {
+        return this._expandDirection;
+    }
+
+    setExpandDirection(direction) {
+        const next = direction === 'up' ? 'up' : 'down';
+        if (this._expandDirection === next)
+            return;
+
+        this._expandDirection = next;
+        if (this.actor) {
+            if (next === 'up')
+                this.actor.add_style_class_name('lumon-results-container-up');
+            else
+                this.actor.remove_style_class_name('lumon-results-container-up');
+            this.actor.remove_all_transitions();
+            this._heightAnimGen++;
+        }
+
+        this._cancelScrollTransition();
+        this._destroyExitingRows();
+        this._syncListBoxChildOrder();
+
+        if (!this._manualSelection) {
+            this._resetScrollPosition();
+        } else {
+            this._pendingKeepSelectionVisible = true;
+            this._ensureSelectedVisible({revealScrollbar: false});
+        }
+    }
+
     setMaxVisibleResults(count) {
         this._maxVisibleResults = clampVisibleResults(count);
     }
@@ -289,8 +359,15 @@ export class ResultList {
         if (!vadjustment)
             return;
 
+        this._pinScrollToDefault = true;
+        this._pendingKeepSelectionVisible = false;
         this._cancelScrollTransition();
-        vadjustment.set_value(0);
+        const target = computeDefaultScrollValue({
+            expandDirection: this._expandDirection,
+            upper: vadjustment.upper,
+            pageSize: vadjustment.page_size,
+        });
+        vadjustment.set_value(target);
     }
 
     _destroyExitingRows() {
@@ -382,6 +459,7 @@ export class ResultList {
         const prevSelectedIndex = this._lastSelectedIndex;
 
         const keepExiting =
+            this._expandDirection === 'down' &&
             St.Settings.get().enable_animations &&
             this.actor.visible &&
             safeDisplay.length < prevDisplayCount;
@@ -420,7 +498,33 @@ export class ResultList {
         } else if (selection.manualSelection &&
             selection.selectedKey === prevSelectedKey &&
             selection.selectedIndex !== prevSelectedIndex) {
-            this._ensureSelectedVisible();
+            this._pendingKeepSelectionVisible = true;
+            this._ensureSelectedVisible({revealScrollbar: false});
+        } else if (this._expandDirection === 'up' && selection.manualSelection) {
+            this._pendingKeepSelectionVisible = true;
+        }
+    }
+
+    _syncListBoxChildOrder() {
+        if (!this._listBox)
+            return;
+
+        const visualActive = this._expandDirection === 'up'
+            ? [...this._records].reverse()
+            : this._records;
+
+        for (let i = 0; i < visualActive.length; i++) {
+            const desiredRow = visualActive[i].row;
+            if (this._listBox.get_child_at_index(i) !== desiredRow)
+                this._listBox.set_child_at_index(desiredRow, i);
+        }
+
+        // Exiting rows only stay attached during downward contractions.
+        for (let i = 0; i < this._exitingRows.length; i++) {
+            const exitingRow = this._exitingRows[i].row;
+            const targetIdx = visualActive.length + i;
+            if (this._listBox.get_child_at_index(targetIdx) !== exitingRow)
+                this._listBox.set_child_at_index(exitingRow, targetIdx);
         }
     }
 
@@ -428,8 +532,8 @@ export class ResultList {
         const nextKeySet = new Set(nextDisplayItems.map(item => item.key));
 
         // Remove rows whose keys are no longer present. During an animated
-        // contraction, retain them temporarily at the bottom of the list so
-        // clip_to_allocation hides them smoothly instead of exposing an empty void.
+        // downward contraction, retain them temporarily at the bottom of the
+        // list so clip_to_allocation hides them smoothly instead of exposing a void.
         for (const [key, record] of this._rowMap.entries()) {
             if (nextKeySet.has(key))
                 continue;
@@ -448,6 +552,7 @@ export class ResultList {
         }
 
         // Reuse existing records or create new ones for newly arriving keys.
+        // `_records` always remains in logical provider-ranked order.
         const nextRecords = [];
         for (const item of nextDisplayItems) {
             let record = this._rowMap.get(item.key);
@@ -462,22 +567,8 @@ export class ResultList {
             nextRecords.push(record);
         }
 
-        // Reconcile child order without unnecessary reparenting.
-        for (let i = 0; i < nextRecords.length; i++) {
-            const desiredRow = nextRecords[i].row;
-            if (this._listBox.get_child_at_index(i) !== desiredRow)
-                this._listBox.set_child_at_index(desiredRow, i);
-        }
-
-        // Keep exiting rows positioned after active rows until contraction completes.
-        for (let i = 0; i < this._exitingRows.length; i++) {
-            const exitingRow = this._exitingRows[i].row;
-            const targetIdx = nextRecords.length + i;
-            if (this._listBox.get_child_at_index(targetIdx) !== exitingRow)
-                this._listBox.set_child_at_index(exitingRow, targetIdx);
-        }
-
         this._records = nextRecords;
+        this._syncListBoxChildOrder();
     }
 
     _createRowRecord(item) {
@@ -690,6 +781,9 @@ export class ResultList {
         const clamped = Math.max(0, Math.min(index, actionable.length - 1));
         const selectedKey = actionable[clamped].key;
 
+        if (isManual)
+            this._pinScrollToDefault = false;
+
         this._applySelectionState(selectedKey, clamped, isManual);
 
         if (!fromPointer) {
@@ -707,7 +801,12 @@ export class ResultList {
             return;
 
         const currentIndex = actionable.findIndex(r => r.key === this._selectedKey);
-        const next = (currentIndex + 1) % actionable.length;
+        const next = computeNextLogicalIndex({
+            currentIndex,
+            count: actionable.length,
+            direction: 'down',
+            expandDirection: this._expandDirection,
+        });
         this.selectIndex(next, {fromPointer: false, scroll: true, isManual: true});
     }
 
@@ -717,9 +816,12 @@ export class ResultList {
             return;
 
         const currentIndex = actionable.findIndex(r => r.key === this._selectedKey);
-        const prev = currentIndex <= 0
-            ? actionable.length - 1
-            : currentIndex - 1;
+        const prev = computeNextLogicalIndex({
+            currentIndex,
+            count: actionable.length,
+            direction: 'up',
+            expandDirection: this._expandDirection,
+        });
         this.selectIndex(prev, {fromPointer: false, scroll: true, isManual: true});
     }
 
@@ -1038,6 +1140,16 @@ export class ResultList {
         if (this._scrollLeaveId && this._scrollView) {
             this._scrollView.disconnect(this._scrollLeaveId);
             this._scrollLeaveId = 0;
+        }
+
+        if (this._vadjUpperChangedId && this._scrollView?.vadjustment) {
+            this._scrollView.vadjustment.disconnect(this._vadjUpperChangedId);
+            this._vadjUpperChangedId = 0;
+        }
+
+        if (this._vadjPageSizeChangedId && this._scrollView?.vadjustment) {
+            this._scrollView.vadjustment.disconnect(this._vadjPageSizeChangedId);
+            this._vadjPageSizeChangedId = 0;
         }
 
         if (this._scrollEventId && this._scrollView) {

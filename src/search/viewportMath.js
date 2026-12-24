@@ -82,3 +82,57 @@ export function computeScrollTarget({current, pageSize, upper, itemTop, itemBott
     const maxScroll = Math.max(0, upper - pageSize);
     return Math.max(0, Math.min(target, maxScroll));
 }
+
+/**
+ * Computes the next logical result index for a visual Up or Down key press,
+ * accounting for reversed visual row order when expanding upward.
+ *
+ * - 'down' expansion: visual top→bottom is logical 0..count-1.
+ * - 'up' expansion:   visual top→bottom is logical count-1..0 (logical 0 sits
+ *                     closest to the search entry at the bottom).
+ *
+ * @param {object} params
+ * @param {number} params.currentIndex Current logical index (-1 if none).
+ * @param {number} params.count Total actionable result count.
+ * @param {'up'|'down'} params.direction Visual arrow direction pressed.
+ * @param {'up'|'down'} [params.expandDirection='down'] Result expansion direction.
+ * @returns {number} Next logical index, or -1 if count <= 0.
+ */
+export function computeNextLogicalIndex({
+    currentIndex = -1,
+    count = 0,
+    direction = 'down',
+    expandDirection = 'down',
+} = {}) {
+    if (count <= 0)
+        return -1;
+
+    const advanceLogical = expandDirection === 'up'
+        ? direction === 'up'
+        : direction === 'down';
+
+    if (advanceLogical)
+        return (currentIndex + 1) % count;
+
+    return currentIndex <= 0 ? count - 1 : currentIndex - 1;
+}
+
+/**
+ * Returns the default vertical scroll offset for the configured expansion direction.
+ *
+ * @param {object} params
+ * @param {'up'|'down'} [params.expandDirection='down']
+ * @param {number} [params.upper=0] Total scrollable content height.
+ * @param {number} [params.pageSize=0] Visible viewport height.
+ * @returns {number}
+ */
+export function computeDefaultScrollValue({
+    expandDirection = 'down',
+    upper = 0,
+    pageSize = 0,
+} = {}) {
+    if (expandDirection === 'up')
+        return Math.max(0, upper - pageSize);
+
+    return 0;
+}

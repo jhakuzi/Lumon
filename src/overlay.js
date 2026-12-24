@@ -30,6 +30,7 @@ export class RunnerOverlay {
         this._lastScaleFactor = 1;
         this._lastGeom = null;
         this._collapsedHeight = 0;
+        this._expandDirection = 'down';
         this._openSeq = 0;
         this._activating = false;
         this._settingSignalIds = [];
@@ -52,10 +53,16 @@ export class RunnerOverlay {
             y: 0,
         });
 
-        // Do not set clip_to_allocation on the outer container: Clutter clips
-        // box-shadow to the axis-aligned allocation box, leaving rectangular
-        // artifacts around rounded corners. ResultList.actor clips animated
-        // content inside the container's padding instead.
+        // Anchor box lets Clutter align the runner container to START (downward
+        // expansion) or END (upward expansion) with zero per-frame coordinate math.
+        // Leave clip_to_allocation off on both _anchorBox and _container so the
+        // container's rounded box-shadow is never clipped.
+        this._anchorBox = new St.Bin({
+            reactive: false,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.START,
+        });
+
         this._container = new St.BoxLayout({
             style_class: 'search-section-content lumon-container',
             orientation: Clutter.Orientation.VERTICAL,
@@ -113,7 +120,8 @@ export class RunnerOverlay {
 
         this._container.add_child(this._entry);
         this._container.add_child(this._resultList.actor);
-        this._backdrop.add_child(this._container);
+        this._anchorBox.set_child(this._container);
+        this._backdrop.add_child(this._anchorBox);
         Main.uiGroup.add_child(this._backdrop);
 
         this._capturedEventId = this._backdrop.connect(
@@ -390,24 +398,56 @@ export class RunnerOverlay {
         this._resultList.updateMaxHeight(innerWidth, availableForResults, {animate});
     }
 
+    _syncExpandDirection(direction) {
+        const next = direction === 'up' ? 'up' : 'down';
+        if (this._expandDirection === next &&
+            this._resultList?.expandDirection === next) {
+            return;
+        }
+
+        this._expandDirection = next;
+        if (this._anchorBox) {
+            this._anchorBox.y_align = next === 'up'
+                ? Clutter.ActorAlign.END
+                : Clutter.ActorAlign.START;
+        }
+
+        if (this._container && this._entry && this._resultList?.actor) {
+            const first = next === 'up' ? this._resultList.actor : this._entry;
+            const second = next === 'up' ? this._entry : this._resultList.actor;
+            if (this._container.get_child_at_index(0) !== first)
+                this._container.set_child_at_index(first, 0);
+            if (this._container.get_child_at_index(1) !== second)
+                this._container.set_child_at_index(second, 1);
+        }
+
+        this._resultList?.setExpandDirection(next);
+    }
+
     _applyLayout() {
         const initialGeom = this._positioner.computeGeometry(0);
         if (!initialGeom)
             return null;
 
+        this._syncExpandDirection(initialGeom.expandDirection);
         this._backdrop.set_size(global.stage.width, global.stage.height);
         this._container.set_width(initialGeom.width);
 
         // Anchor vertically using the compact search-entry-only height so the
-        // entry stays fixed while results expand downward.
+        // entry stays fixed while results expand downward or upward.
         const collapsedHeight = this._measureCollapsedHeight(initialGeom.width);
         const geom = this._positioner.computeGeometry(collapsedHeight) ?? initialGeom;
 
-        this._container.set_position(geom.x, geom.y);
+        this._syncExpandDirection(geom.expandDirection);
+        this._anchorBox.set_position(geom.x, geom.anchorBoxY);
+        this._anchorBox.set_size(geom.width, geom.maxHeight);
+        this._container.set_width(geom.width);
         this._lastScaleFactor = geom.scaleFactor;
         this._lastGeom = geom;
 
         this._updateResultListHeight({animate: false});
+        if (this._resultList?.hasResults)
+            this._resultList.ensureSelectedVisibleWithoutReveal();
 
         return geom;
     }
@@ -429,9 +469,12 @@ export class RunnerOverlay {
         this._resultList?.clear({animate: false});
         this._entry.set_text('');
 
+        this._positioner.lockCurrentMonitor?.();
         const previewGeom = this._positioner.computeGeometry(0);
-        if (!previewGeom)
+        if (!previewGeom) {
+            this._positioner.clearMonitorLock?.();
             return false;
+        }
 
         this._savePreviousFocus();
 
@@ -443,6 +486,7 @@ export class RunnerOverlay {
         if (!geom) {
             this._backdrop.hide();
             this._clearPreviousFocus();
+            this._positioner.clearMonitorLock?.();
             return false;
         }
 
@@ -465,6 +509,7 @@ export class RunnerOverlay {
             }
             this._backdrop.hide();
             this._clearPreviousFocus();
+            this._positioner.clearMonitorLock?.();
             return false;
         }
 
@@ -479,10 +524,11 @@ export class RunnerOverlay {
 
         this._entry.grab_key_focus();
 
-        const slideOffset = Math.round(SLIDE_OFFSET_PX * geom.scaleFactor);
+        const slideSign = geom.expandDirection === 'up' ? 1 : -1;
+        const slideOffset = Math.round(SLIDE_OFFSET_PX * geom.scaleFactor) * slideSign;
         if (St.Settings.get().enable_animations) {
             this._container.set_opacity(0);
-            this._container.set_translation(0, -slideOffset, 0);
+            this._container.set_translation(0, slideOffset, 0);
             this._container.ease({
                 opacity: 255,
                 translation_y: 0,
@@ -499,6 +545,7 @@ export class RunnerOverlay {
 
     close(immediate = false, restoreFocus = true) {
         if (!this._isOpen) {
+            this._positioner?.clearMonitorLock?.();
             if (immediate && this._backdrop) {
                 this._openSeq++;
                 this._container?.remove_all_transitions();
@@ -514,6 +561,7 @@ export class RunnerOverlay {
 
         const closeSeq = ++this._openSeq;
         this._isOpen = false;
+        this._positioner?.clearMonitorLock?.();
 
         this._searchController?.cancel();
 
@@ -547,10 +595,11 @@ export class RunnerOverlay {
 
         // Preserve visible content during the close fade/slide and clear it
         // once the animation finishes (guarded against rapid reopening).
-        const slideOffset = Math.round(SLIDE_OFFSET_PX * this._lastScaleFactor);
+        const slideSign = this._expandDirection === 'up' ? 1 : -1;
+        const slideOffset = Math.round(SLIDE_OFFSET_PX * this._lastScaleFactor) * slideSign;
         this._container.ease({
             opacity: 0,
-            translation_y: -slideOffset,
+            translation_y: slideOffset,
             duration: CLOSE_DURATION_MS,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => {
@@ -579,6 +628,12 @@ export class RunnerOverlay {
     reposition() {
         if (!this._isOpen)
             return;
+
+        if (this._container) {
+            this._container.remove_all_transitions();
+            this._container.set_opacity(255);
+            this._container.set_translation(0, 0, 0);
+        }
 
         this._applyLayout();
     }
@@ -644,6 +699,7 @@ export class RunnerOverlay {
         }
 
         this._container = null;
+        this._anchorBox = null;
         this._entry = null;
         this._searchController = null;
         this._positioner = null;
