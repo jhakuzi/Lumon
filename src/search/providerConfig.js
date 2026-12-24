@@ -167,6 +167,35 @@ export function resolveRemoteProviderPlan({
 }
 
 /**
+ * Computes the nearest valid reorder target index for a provider row moving
+ * up (-1) or down (+1), skipping restricted (non-reorderable) providers.
+ *
+ * @param {Array<object>} providers Ordered provider entries with `.gnomeAllowed`.
+ * @param {number} index Source index of the provider to move.
+ * @param {-1|1} direction Movement direction (-1 = up, +1 = down).
+ * @returns {number|null} Target index, or null when movement is unavailable.
+ */
+export function computeReorderTarget(providers, index, direction) {
+    if (!Array.isArray(providers) || (direction !== -1 && direction !== 1))
+        return null;
+
+    if (index < 0 || index >= providers.length)
+        return null;
+
+    if (providers[index]?.gnomeAllowed === false)
+        return null;
+
+    for (let cursor = index + direction;
+        cursor >= 0 && cursor < providers.length;
+        cursor += direction) {
+        if (providers[cursor]?.gnomeAllowed !== false)
+            return cursor;
+    }
+
+    return null;
+}
+
+/**
  * Reorders visible provider IDs by moving `fromIndex` to `toIndex`, preserving
  * temporarily unavailable/uninstalled provider IDs from `storedOrder`.
  *
