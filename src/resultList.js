@@ -9,9 +9,14 @@ import {
     SCROLLBAR_FADE_OUT_MS,
     ScrollbarVisibilityController,
 } from './search/scrollbarController.js';
+import {
+    DEFAULT_MAX_VISIBLE_RESULTS,
+    clampVisibleResults,
+    computeScrollTarget,
+    computeViewportHeight,
+} from './search/viewportMath.js';
 
 const ICON_SIZE = 32;
-const MAX_VISIBLE_RESULTS = 8;
 const POINTER_MOVE_THRESHOLD_PX = 1;
 const SCROLLBAR_GUTTER_WIDTH_PX = 18;
 const INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
@@ -30,8 +35,14 @@ const SCROLL_DURATION_MS = 120;
  * never be selected, clicked, or activated via Enter.
  */
 export class ResultList {
-    constructor({onActivate} = {}) {
+    constructor({
+        onActivate,
+        maxVisibleResults = DEFAULT_MAX_VISIBLE_RESULTS,
+        showDescriptions = true,
+    } = {}) {
         this._onActivate = onActivate ?? null;
+        this._maxVisibleResults = clampVisibleResults(maxVisibleResults);
+        this._showDescriptions = Boolean(showDescriptions);
         this._rowMap = new Map();
         this._records = [];
         this._exitingRows = [];
@@ -237,6 +248,26 @@ export class ResultList {
 
     get isVisible() {
         return this.actor ? this.actor.visible : false;
+    }
+
+    setMaxVisibleResults(count) {
+        this._maxVisibleResults = clampVisibleResults(count);
+    }
+
+    setShowDescriptions(show) {
+        const next = Boolean(show);
+        if (this._showDescriptions === next)
+            return;
+
+        this._showDescriptions = next;
+        for (const record of this._rowMap.values())
+            this._syncRecordDescription(record, record.item);
+        for (const record of this._exitingRows)
+            this._syncRecordDescription(record, record.item);
+    }
+
+    ensureSelectedVisibleWithoutReveal() {
+        this._ensureSelectedVisible({revealScrollbar: false});
     }
 
     _cancelClearing() {
@@ -491,12 +522,6 @@ export class ResultList {
         titleLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         textBox.add_child(titleLabel);
 
-        let descriptionLabel = null;
-        if (item.description) {
-            descriptionLabel = this._createDescriptionLabel(item.description);
-            textBox.add_child(descriptionLabel);
-        }
-
         content.add_child(iconBin);
         content.add_child(textBox);
         row.set_child(content);
@@ -508,12 +533,14 @@ export class ResultList {
             iconBin,
             textBox,
             titleLabel,
-            descriptionLabel,
+            descriptionLabel: null,
             iconSignature: null,
             selected: false,
             exiting: false,
         };
 
+        this._syncRecordDescription(record, item);
+        this._syncRecordAccessibleName(record, item);
         this._setRecordIcon(record, item);
 
         row.connect('clicked', () => {
@@ -580,6 +607,30 @@ export class ResultList {
         }));
     }
 
+    _syncRecordAccessibleName(record, item) {
+        const name = item.name ?? item.id;
+        const description = item.description ?? '';
+        record.row.accessible_name = description ? `${name}, ${description}` : name;
+    }
+
+    _syncRecordDescription(record, item) {
+        const text = this._showDescriptions ? (item.description ?? '') : '';
+        if (text) {
+            if (record.descriptionLabel) {
+                if (record.descriptionLabel.get_text() !== text)
+                    record.descriptionLabel.set_text(text);
+                if (!record.descriptionLabel.visible)
+                    record.descriptionLabel.show();
+            } else {
+                record.descriptionLabel = this._createDescriptionLabel(text);
+                record.textBox.add_child(record.descriptionLabel);
+            }
+        } else if (record.descriptionLabel) {
+            record.descriptionLabel.destroy();
+            record.descriptionLabel = null;
+        }
+    }
+
     _updateRowRecord(record, item) {
         record.item = item;
 
@@ -587,20 +638,8 @@ export class ResultList {
         if (record.titleLabel.get_text() !== nextTitle)
             record.titleLabel.set_text(nextTitle);
 
-        const nextDescription = item.description ?? '';
-        if (nextDescription) {
-            if (record.descriptionLabel) {
-                if (record.descriptionLabel.get_text() !== nextDescription)
-                    record.descriptionLabel.set_text(nextDescription);
-            } else {
-                record.descriptionLabel = this._createDescriptionLabel(nextDescription);
-                record.textBox.add_child(record.descriptionLabel);
-            }
-        } else if (record.descriptionLabel) {
-            record.descriptionLabel.destroy();
-            record.descriptionLabel = null;
-        }
-
+        this._syncRecordDescription(record, item);
+        this._syncRecordAccessibleName(record, item);
         this._setRecordIcon(record, item);
     }
 
@@ -684,7 +723,7 @@ export class ResultList {
         this.selectIndex(prev, {fromPointer: false, scroll: true, isManual: true});
     }
 
-    _ensureSelectedVisible() {
+    _ensureSelectedVisible({revealScrollbar = true} = {}) {
         const record = this._selectedKey ? this._rowMap.get(this._selectedKey) : null;
         const row = record?.row;
         const vadjustment = this._scrollView?.vadjustment;
@@ -704,17 +743,16 @@ export class ResultList {
             ? this._scrollTargetValue
             : current;
 
-        if (box.y1 >= effectiveStart && box.y2 <= effectiveStart + pageSize)
+        const targetValue = computeScrollTarget({
+            current: effectiveStart,
+            pageSize,
+            upper: vadjustment.upper,
+            itemTop: box.y1,
+            itemBottom: box.y2,
+        });
+
+        if (targetValue === null)
             return;
-
-        let targetValue = effectiveStart;
-        if (box.y1 < effectiveStart)
-            targetValue = box.y1;
-        else if (box.y2 > effectiveStart + pageSize)
-            targetValue = box.y2 - pageSize;
-
-        const maxScroll = Math.max(0, vadjustment.upper - pageSize);
-        targetValue = Math.max(0, Math.min(targetValue, maxScroll));
 
         if (activeScroll && this._scrollTargetValue !== null &&
             Math.abs(targetValue - this._scrollTargetValue) < 0.5) {
@@ -726,9 +764,10 @@ export class ResultList {
             return;
         }
 
-        this._scrollbarController?.onUserScroll();
+        if (revealScrollbar)
+            this._scrollbarController?.onUserScroll();
 
-        if (St.Settings.get().enable_animations && typeof vadjustment.ease === 'function') {
+        if (revealScrollbar && St.Settings.get().enable_animations && typeof vadjustment.ease === 'function') {
             vadjustment.remove_transition('value');
             this._scrollTargetValue = targetValue;
             vadjustment.ease(targetValue, {
@@ -830,19 +869,20 @@ export class ResultList {
             const listHorizPad = listThemeNode ? listThemeNode.get_horizontal_padding() : 0;
             const innerWidth = Math.max(0, width - listHorizPad);
 
-            const visibleCount = Math.min(this._records.length, MAX_VISIBLE_RESULTS);
-            let desiredScrollHeight = listVertPad;
+            const visibleCount = Math.min(this._records.length, this._maxVisibleResults);
+            const rowHeights = [];
             for (let i = 0; i < visibleCount; i++) {
                 const [, natHeight] = this._records[i].row.get_preferred_height(innerWidth);
-                desiredScrollHeight += natHeight;
-                if (i > 0)
-                    desiredScrollHeight += spacing;
+                rowHeights.push(natHeight);
             }
 
-            targetScrollHeight = Math.max(
-                0,
-                Math.min(Math.ceil(desiredScrollHeight), maxScrollHeight),
-            );
+            targetScrollHeight = computeViewportHeight({
+                rowHeights,
+                maxVisibleRows: this._maxVisibleResults,
+                spacing,
+                verticalPadding: listVertPad,
+                maxAvailableHeight: maxScrollHeight,
+            });
             targetHeight = targetScrollHeight + containerVertChrome;
 
             const currentHeight = this.actor.visible && this.actor.height >= 0

@@ -1,10 +1,13 @@
 import GLib from 'gi://GLib';
 
 import {dedupeItemsByKey} from './reconciler.js';
+import {
+    DEFAULT_MAX_VISIBLE_RESULTS,
+    clampVisibleResults,
+} from './viewportMath.js';
 
 export const DEFAULT_HANDOVER_TIMEOUT_MS = 200;
 export const DEFAULT_SHRINK_HOLD_MS = 120;
-const MAX_VISIBLE_ROWS = 8;
 
 function defaultNow() {
     return GLib.get_monotonic_time() / 1000;
@@ -43,6 +46,7 @@ export class PresentationController {
     constructor({
         handoverTimeoutMs = DEFAULT_HANDOVER_TIMEOUT_MS,
         shrinkHoldMs = DEFAULT_SHRINK_HOLD_MS,
+        maxVisibleRows = DEFAULT_MAX_VISIBLE_RESULTS,
         onPresent = null,
         now = defaultNow,
         scheduleTimeout = defaultScheduleTimeout,
@@ -50,6 +54,7 @@ export class PresentationController {
     } = {}) {
         this._handoverTimeoutMs = handoverTimeoutMs;
         this._shrinkHoldMs = shrinkHoldMs;
+        this._maxVisibleRows = clampVisibleResults(maxVisibleRows);
         this._onPresent = onPresent;
         this._now = now;
         this._scheduleTimeout = scheduleTimeout;
@@ -89,6 +94,10 @@ export class PresentationController {
         return this._displayItems;
     }
 
+    setMaxVisibleRows(count) {
+        this._maxVisibleRows = clampVisibleResults(count);
+    }
+
     onSearchUpdate({
         query = '',
         querySeq = 0,
@@ -124,7 +133,7 @@ export class PresentationController {
                 const remaining = Math.max(0, this._shrinkDeadlineMs - nowMs);
                 if (remaining > 0) {
                     const actionableKeys = new Set(nextActionable.map(item => item.key));
-                    const maxTotal = Math.min(prevDisplay.length, MAX_VISIBLE_ROWS);
+                    const maxTotal = Math.min(prevDisplay.length, this._maxVisibleRows);
                     const allowedTail = Math.max(0, maxTotal - nextActionable.length);
 
                     if (allowedTail > 0) {

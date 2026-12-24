@@ -594,6 +594,7 @@ async function main() {
         const pc = new PresentationController({
             handoverTimeoutMs: 200,
             shrinkHoldMs: 120,
+            maxVisibleRows: 8,
             now: clock.now,
             scheduleTimeout: clock.scheduleTimeout,
             clearTimeout: clock.clearTimeout,
@@ -724,6 +725,7 @@ async function main() {
         const pc = new PresentationController({
             handoverTimeoutMs: 200,
             shrinkHoldMs: 120,
+            maxVisibleRows: 8,
             now: clock.now,
             scheduleTimeout: clock.scheduleTimeout,
             clearTimeout: clock.clearTimeout,

@@ -32,6 +32,17 @@ export class RunnerOverlay {
         this._collapsedHeight = 0;
         this._openSeq = 0;
         this._activating = false;
+        this._settingSignalIds = [];
+
+        const initialMaxVisible = this._settings
+            ? this._settings.get_int('max-visible-results')
+            : 5;
+        const initialShowDescriptions = this._settings
+            ? this._settings.get_boolean('show-result-descriptions')
+            : true;
+        this._closeOnOutsideClick = this._settings
+            ? this._settings.get_boolean('close-on-outside-click')
+            : true;
 
         this._backdrop = new St.Widget({
             style_class: 'lumon-backdrop',
@@ -65,11 +76,40 @@ export class RunnerOverlay {
 
         this._resultList = new ResultList({
             onActivate: item => this._activateResult(item),
+            maxVisibleResults: initialMaxVisible,
+            showDescriptions: initialShowDescriptions,
         });
 
         this._presentation = new PresentationController({
+            maxVisibleRows: initialMaxVisible,
             onPresent: snapshot => this._applyPresentation(snapshot),
         });
+
+        if (this._settings) {
+            this._settingSignalIds.push(
+                this._settings.connect('changed::max-visible-results', () => {
+                    const value = this._settings.get_int('max-visible-results');
+                    this._presentation?.setMaxVisibleRows(value);
+                    this._resultList?.setMaxVisibleResults(value);
+                    if (this._isOpen) {
+                        this._updateResultListHeight({animate: false});
+                        this._resultList?.ensureSelectedVisibleWithoutReveal();
+                    }
+                }),
+                this._settings.connect('changed::show-result-descriptions', () => {
+                    const value = this._settings.get_boolean('show-result-descriptions');
+                    this._resultList?.setShowDescriptions(value);
+                    if (this._isOpen) {
+                        this._updateResultListHeight({animate: false});
+                        this._resultList?.ensureSelectedVisibleWithoutReveal();
+                    }
+                }),
+                this._settings.connect('changed::close-on-outside-click', () => {
+                    this._closeOnOutsideClick =
+                        this._settings.get_boolean('close-on-outside-click');
+                }),
+            );
+        }
 
         this._container.add_child(this._entry);
         this._container.add_child(this._resultList.actor);
@@ -128,7 +168,10 @@ export class RunnerOverlay {
             type === Clutter.EventType.TOUCH_BEGIN) {
             const source = event.get_source();
             if (!source || !this._container.contains(source)) {
-                this.close();
+                if (this._closeOnOutsideClick)
+                    this.close();
+                else
+                    this._entry?.grab_key_focus();
                 return Clutter.EVENT_STOP;
             }
         }
@@ -573,6 +616,12 @@ export class RunnerOverlay {
             global.stage.disconnect(this._stageSizeChangedId);
             this._stageSizeChangedId = 0;
         }
+
+        if (this._settings) {
+            for (const id of this._settingSignalIds)
+                this._settings.disconnect(id);
+        }
+        this._settingSignalIds = [];
 
         this._clearPreviousFocus();
 
