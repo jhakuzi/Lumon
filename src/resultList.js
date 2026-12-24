@@ -1,15 +1,19 @@
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {LayoutStabilizer} from './search/layoutStabilizer.js';
 import {dedupeItemsByKey, resolveSelection} from './search/reconciler.js';
 
 const ICON_SIZE = 32;
 const MAX_VISIBLE_RESULTS = 8;
 const POINTER_MOVE_THRESHOLD_PX = 1;
-const EXPAND_DURATION_MS = 160;
+const EXPAND_DURATION_MS = 155;
 const CONTRACT_DURATION_MS = 135;
 const SCROLL_DURATION_MS = 120;
+const CONTRACTION_DELAY_MS = 120;
+const HANDOVER_MAX_MS = 120;
 
 /**
  * Scrollable, keyboard- and pointer-navigable list of search results rendered
@@ -30,8 +34,15 @@ export class ResultList {
         this._heightAnimGen = 0;
         this._targetHeight = 0;
         this._isClearing = false;
-        this._isPendingEmpty = false;
+        this._isStaleHandover = false;
+        this._isCompactPending = false;
+        this._handoverTimerId = 0;
         this._scrollTargetValue = null;
+
+        this._layoutStabilizer = new LayoutStabilizer({
+            contractionDelayMs: CONTRACTION_DELAY_MS,
+            onApplyHeight: (height, {animate}) => this._animateHeightTo(height, animate),
+        });
 
         this.actor = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
@@ -75,8 +86,76 @@ export class ResultList {
         this.actor.add_child(this._emptyLabel);
     }
 
+    _cancelHandoverTimer() {
+        if (this._handoverTimerId) {
+            GLib.source_remove(this._handoverTimerId);
+            this._handoverTimerId = 0;
+        }
+    }
+
+    _enterStaleHandover() {
+        // Immediately drop logical items and selection so Enter, Up/Down,
+        // clicks, and hover can never act on previous-query rows.
+        this._items = [];
+        this._selectedKey = null;
+        this._lastSelectedIndex = -1;
+        this._manualSelection = false;
+        this._lastPointerX = null;
+        this._lastPointerY = null;
+
+        for (const record of this._records) {
+            if (record.selected) {
+                record.selected = false;
+                record.row.remove_style_pseudo_class('selected');
+            }
+        }
+
+        this._emptyLabel.hide();
+
+        if (this._records.length === 0 || !this.actor.visible || this.actor.height <= 0) {
+            this._cancelHandoverTimer();
+            this._isStaleHandover = false;
+            this._isCompactPending = true;
+            this._destroyAllRows();
+            this._scrollView.hide();
+            this._layoutStabilizer.requestHeight({
+                desiredHeight: 0,
+                isPending: false,
+                immediate: false,
+            });
+            return;
+        }
+
+        this._isStaleHandover = true;
+        this._isCompactPending = false;
+
+        if (!this._handoverTimerId) {
+            this._handoverTimerId = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                HANDOVER_MAX_MS,
+                () => {
+                    this._handoverTimerId = 0;
+                    if (!this._isStaleHandover || !this.actor)
+                        return GLib.SOURCE_REMOVE;
+
+                    this._isStaleHandover = false;
+                    this._isCompactPending = true;
+                    this._destroyAllRows();
+                    this._scrollView?.set_height(-1);
+                    this._scrollView?.hide();
+                    this._layoutStabilizer.requestHeight({
+                        desiredHeight: 0,
+                        isPending: false,
+                        immediate: false,
+                    });
+                    return GLib.SOURCE_REMOVE;
+                },
+            );
+        }
+    }
+
     get hasResults() {
-        return this._records.length > 0;
+        return !this._isStaleHandover && this._items.length > 0;
     }
 
     get isVisible() {
@@ -121,27 +200,21 @@ export class ResultList {
 
         const nextItems = dedupeItemsByKey(items);
         if (nextItems.length === 0) {
-            this._destroyAllRows();
-            this._items = [];
-            this._records = [];
-            this._selectedKey = null;
-            this._lastSelectedIndex = -1;
-            this._manualSelection = false;
-            this._lastPointerX = null;
-            this._lastPointerY = null;
-
             if (isPending) {
-                this._isPendingEmpty = true;
-                this._emptyLabel.hide();
+                this._enterStaleHandover();
                 return;
             }
 
-            this._isPendingEmpty = false;
+            this._cancelHandoverTimer();
+            this._isStaleHandover = false;
+            this._isCompactPending = false;
             this.showEmpty();
             return;
         }
 
-        this._isPendingEmpty = false;
+        this._cancelHandoverTimer();
+        this._isStaleHandover = false;
+        this._isCompactPending = false;
 
         const wasClearing = this._isClearing;
         if (wasClearing)
@@ -149,6 +222,7 @@ export class ResultList {
 
         const wasEmpty = this._records.length === 0 || !this._scrollView.visible;
         const prevSelectedKey = this._selectedKey;
+        const prevSelectedIndex = this._lastSelectedIndex;
         const nextKeySet = new Set(nextItems.map(item => item.key));
 
         // Destroy only rows whose keys are no longer present.
@@ -201,8 +275,13 @@ export class ResultList {
 
         // Preserve scroll position on incremental updates; only reset when
         // transitioning from empty or switching to a different top result on a new query.
-        if (wasEmpty || (isNewQuery && selection.selectedKey !== prevSelectedKey && selection.selectedIndex === 0))
+        if (wasEmpty || (isNewQuery && selection.selectedKey !== prevSelectedKey && selection.selectedIndex === 0)) {
             this._resetScrollPosition();
+        } else if (selection.manualSelection &&
+            selection.selectedKey === prevSelectedKey &&
+            selection.selectedIndex !== prevSelectedIndex) {
+            this._ensureSelectedVisible();
+        }
     }
 
     _createRowRecord(item) {
@@ -272,14 +351,14 @@ export class ResultList {
         this._setRecordIcon(record, item);
 
         row.connect('clicked', () => {
-            if (this._isClearing)
+            if (this._isClearing || this._isStaleHandover)
                 return;
 
             this._onActivate?.(record.item);
         });
 
         row.connect('motion-event', (_actor, event) => {
-            if (this._isClearing)
+            if (this._isClearing || this._isStaleHandover)
                 return Clutter.EVENT_PROPAGATE;
 
             const [x, y] = event.get_coords();
@@ -537,12 +616,21 @@ export class ResultList {
         });
     }
 
-    updateMaxHeight(width, maxAvailableHeight, {animate = true} = {}) {
+    updateMaxHeight(width, maxAvailableHeight, {animate = true, isPending = false} = {}) {
         if (!this.actor || !this._scrollView || !this._listBox || !this._emptyLabel)
             return;
 
-        if (this._isClearing || this._isPendingEmpty || !this.actor.visible)
+        if (this._isClearing || this._isStaleHandover || !this.actor.visible)
             return;
+
+        if (this._isCompactPending) {
+            this._layoutStabilizer.requestHeight({
+                desiredHeight: 0,
+                isPending,
+                immediate: !animate,
+            });
+            return;
+        }
 
         const containerNode = this.actor.peek_theme_node();
         const containerVertChrome = containerNode ? containerNode.get_vertical_padding() : 0;
@@ -580,7 +668,11 @@ export class ResultList {
             );
         }
 
-        this._animateHeightTo(targetHeight, animate);
+        this._layoutStabilizer.requestHeight({
+            desiredHeight: targetHeight,
+            isPending,
+            immediate: !animate,
+        });
     }
 
     showEmpty() {
@@ -607,8 +699,11 @@ export class ResultList {
     }
 
     _finishClear() {
+        this._cancelHandoverTimer();
+        this._layoutStabilizer?.reset(0);
         this._isClearing = false;
-        this._isPendingEmpty = false;
+        this._isStaleHandover = false;
+        this._isCompactPending = false;
         this._targetHeight = 0;
         this._items = [];
         this._records = [];
@@ -640,7 +735,10 @@ export class ResultList {
         if (!this.actor || !this._scrollView || !this._emptyLabel)
             return;
 
-        this._isPendingEmpty = false;
+        this._cancelHandoverTimer();
+        this._layoutStabilizer?.cancel();
+        this._isStaleHandover = false;
+        this._isCompactPending = false;
         this._cancelScrollTransition();
 
         const animGen = ++this._heightAnimGen;
@@ -655,6 +753,7 @@ export class ResultList {
             this.actor.visible && this.actor.height > 0) {
             this._isClearing = true;
             this._targetHeight = 0;
+            this._layoutStabilizer?.reset(0);
             this.actor.remove_all_transitions();
             this.actor.ease({
                 height: 0,
@@ -682,6 +781,8 @@ export class ResultList {
     }
 
     destroy() {
+        this._cancelHandoverTimer();
+
         if (this._scrollEventId && this._scrollView) {
             this._scrollView.disconnect(this._scrollEventId);
             this._scrollEventId = 0;
@@ -689,6 +790,11 @@ export class ResultList {
 
         this._cancelScrollTransition();
         this.clear({animate: false});
+
+        if (this._layoutStabilizer) {
+            this._layoutStabilizer.destroy();
+            this._layoutStabilizer = null;
+        }
 
         if (this.actor) {
             this.actor.remove_all_transitions();

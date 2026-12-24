@@ -184,7 +184,7 @@ export class RunnerOverlay {
         const isPending = Array.isArray(payload) ? false : Boolean(payload?.isPending);
 
         this._resultList.setResults(items, {isNewQuery, isPending});
-        this._updateResultListHeight({animate: true});
+        this._updateResultListHeight({animate: true, isPending});
     }
 
     clearSearchResults() {
@@ -284,7 +284,7 @@ export class RunnerOverlay {
         return this._collapsedHeight;
     }
 
-    _updateResultListHeight({animate = true} = {}) {
+    _updateResultListHeight({animate = true, isPending = false} = {}) {
         if (!this._resultList || !this._lastGeom)
             return;
 
@@ -298,7 +298,7 @@ export class RunnerOverlay {
             this._lastGeom.maxHeight - collapsedHeight,
         );
 
-        this._resultList.updateMaxHeight(innerWidth, availableForResults, {animate});
+        this._resultList.updateMaxHeight(innerWidth, availableForResults, {animate, isPending});
     }
 
     _applyLayout() {
