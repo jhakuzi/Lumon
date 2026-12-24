@@ -464,3 +464,50 @@ export function isPositionDefault(settings) {
 
     return true;
 }
+
+/**
+ * Maps connected monitor indices to their connector identifiers using
+ * Meta.MonitorManager so `'current'` monitor locking survives hotplug index
+ * shifts even when `monitor-connector` is empty.
+ *
+ * @param {object|null} monitorManager Meta.MonitorManager-compatible object.
+ * @param {string} [savedConnector=''] Optional saved connector fallback.
+ * @returns {Map<number, string>}
+ */
+export function mapMonitorConnectors(monitorManager, savedConnector = '') {
+    const byIndex = new Map();
+    if (!monitorManager)
+        return byIndex;
+
+    if (typeof monitorManager.get_monitors === 'function' &&
+        typeof monitorManager.get_monitor_for_connector === 'function') {
+        try {
+            const list = monitorManager.get_monitors() ?? [];
+            for (const mon of list) {
+                const connector = typeof mon?.get_connector === 'function'
+                    ? String(mon.get_connector() ?? '').trim()
+                    : '';
+                if (!connector)
+                    continue;
+                const index = monitorManager.get_monitor_for_connector(connector);
+                if (typeof index === 'number' && index >= 0)
+                    byIndex.set(index, connector);
+            }
+        } catch {
+            // Fall through to savedConnector fallback.
+        }
+    }
+
+    const cleanSaved = String(savedConnector ?? '').trim();
+    if (cleanSaved && typeof monitorManager.get_monitor_for_connector === 'function') {
+        try {
+            const idx = monitorManager.get_monitor_for_connector(cleanSaved);
+            if (typeof idx === 'number' && idx >= 0 && !byIndex.has(idx))
+                byIndex.set(idx, cleanSaved);
+        } catch {
+            // Ignore lookup errors.
+        }
+    }
+
+    return byIndex;
+}

@@ -24,6 +24,7 @@ import {
     getAnchorAxes,
     getExpansionDirection,
     isPositionDefault,
+    mapMonitorConnectors,
     normalizeAnchor,
     resetPositionSettings,
     resolveTargetMonitor,
@@ -31,6 +32,7 @@ import {
 } from '../src/positionMath.js';
 import {
     DEFAULT_MAX_VISIBLE_RESULTS,
+    checkPointerMoved,
     clampVisibleResults,
     computeDefaultScrollValue,
     computeNextLogicalIndex,
@@ -3122,6 +3124,70 @@ async function main() {
         pc.destroy();
         sc.destroy();
         scStatus.destroy();
+    });
+
+    await runTest('checkPointerMoved accumulates sub-threshold steps, mapMonitorConnectors tracks all monitors, and scrollbar resets cleanly (LUM-003, LUM-018, LUM-020)', () => {
+        // LUM-020: Slow sub-pixel steps accumulate against baseline instead of resetting it.
+        let s = checkPointerMoved(null, null, 10, 10, 1);
+        assertEqual(s, {moved: false, nextX: 10, nextY: 10}, 'first event initializes baseline without moving');
+        s = checkPointerMoved(s.nextX, s.nextY, 10.4, 10, 1);
+        assertEqual(s, {moved: false, nextX: 10, nextY: 10}, '0.4px step keeps baseline');
+        s = checkPointerMoved(s.nextX, s.nextY, 10.8, 10, 1);
+        assertEqual(s, {moved: false, nextX: 10, nextY: 10}, '0.8px cumulative keeps baseline');
+        s = checkPointerMoved(s.nextX, s.nextY, 11.2, 10, 1);
+        assertEqual(s, {moved: true, nextX: 11.2, nextY: 10}, '1.2px cumulative triggers movement and updates baseline');
+
+        // LUM-018: All monitor connectors are mapped even when savedConnector is empty,
+        // preserving 'current' lock across hotplug index shifts.
+        const mockManager = {
+            get_monitors: () => [
+                {get_connector: () => 'DP-1'},
+                {get_connector: () => 'HDMI-1'},
+            ],
+            get_monitor_for_connector: c => (c === 'DP-1' ? 0 : c === 'HDMI-1' ? 1 : -1),
+        };
+        const mapped = mapMonitorConnectors(mockManager, '');
+        assertEqual(mapped.get(0), 'DP-1');
+        assertEqual(mapped.get(1), 'HDMI-1');
+
+        const locked = {index: 1, connector: mapped.get(1)};
+        const afterHotplug = [
+            {index: 0, connector: 'HDMI-1', x: 0, y: 0, width: 1920, height: 1080},
+            {index: 1, connector: 'DP-1', x: 1920, y: 0, width: 2560, height: 1440},
+        ];
+        const resolved = resolveTargetMonitor({
+            mode: 'current',
+            monitors: afterHotplug,
+            currentMonitorIndex: 1,
+            primaryMonitorIndex: 1,
+            lockedMonitor: locked,
+        });
+        assertEqual(resolved.monitor.connector, 'HDMI-1', 'locked current monitor follows connector across index shift');
+
+        // Fallback when get_monitors() is unavailable still tags savedConnector.
+        const fallbackMap = mapMonitorConnectors({
+            get_monitor_for_connector: c => (c === 'DP-2' ? 1 : -1),
+        }, 'DP-2');
+        assertEqual(fallbackMap.get(1), 'DP-2');
+
+        // LUM-003: Re-syncing scrollable=true after reset() re-enables scrollbar reveal.
+        const clock = makeFakeClock();
+        const events = [];
+        const sc = new ScrollbarVisibilityController({
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onVisibilityChange: evt => events.push(evt),
+        });
+        sc.setScrollable(true);
+        sc.onUserScroll();
+        assertEqual(sc.visible, true);
+        sc.reset();
+        assertEqual(sc.scrollable, false);
+        assertEqual(sc.visible, false);
+        sc.setScrollable(true);
+        sc.onUserScroll();
+        assertEqual(sc.visible, true, 'scrollbar must reveal again after reset() + resync');
+        sc.destroy();
     });
 }
 

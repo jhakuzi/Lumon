@@ -370,7 +370,16 @@ export class RunnerOverlay {
     }
 
     _getContainerChrome(width) {
-        const node = this._container?.peek_theme_node();
+        let node = null;
+        if (this._container) {
+            try {
+                node = this._container.get_stage()
+                    ? this._container.get_theme_node()
+                    : this._container.peek_theme_node();
+            } catch {
+                node = this._container.peek_theme_node?.() ?? null;
+            }
+        }
         const horizPad = node ? node.get_horizontal_padding() : 0;
         const vertPad = node ? node.get_vertical_padding() : 0;
         const horizBorder = node

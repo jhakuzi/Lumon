@@ -11,12 +11,23 @@ import {
 } from './search/scrollbarController.js';
 import {
     DEFAULT_MAX_VISIBLE_RESULTS,
+    checkPointerMoved,
     clampVisibleResults,
     computeDefaultScrollValue,
     computeNextLogicalIndex,
     computeScrollTarget,
     computeViewportHeight,
 } from './search/viewportMath.js';
+
+function getResolvedThemeNode(actor) {
+    if (!actor)
+        return null;
+    try {
+        return actor.get_stage() ? actor.get_theme_node() : actor.peek_theme_node();
+    } catch {
+        return actor.peek_theme_node?.() ?? null;
+    }
+}
 
 const ICON_SIZE = 32;
 const POINTER_MOVE_THRESHOLD_PX = 1;
@@ -126,10 +137,9 @@ export class ResultList {
             const vadjustment = this._scrollView.vadjustment;
             if (vadjustment) {
                 const onAdjustBoundsChanged = () => {
-                    if (this._expandDirection !== 'up')
-                        return;
+                    this._syncScrollable();
 
-                    if (this._pinScrollToDefault) {
+                    if (this._expandDirection === 'up' && this._pinScrollToDefault) {
                         const target = computeDefaultScrollValue({
                             expandDirection: 'up',
                             upper: vadjustment.upper,
@@ -139,7 +149,7 @@ export class ResultList {
                             this._cancelScrollTransition();
                             vadjustment.set_value(target);
                         }
-                    } else if (this._pendingKeepSelectionVisible && this._manualSelection) {
+                    } else if (this._pendingKeepSelectionVisible && this._selectedKey) {
                         this._pendingKeepSelectionVisible = false;
                         this._ensureSelectedVisible({revealScrollbar: false});
                     }
@@ -209,7 +219,7 @@ export class ResultList {
         this._vscrollNotifyVisibleId = this._scrollView.connect(
             'notify::vscrollbar-visible',
             () => {
-                this._scrollbarController?.setScrollable(this._scrollView.vscrollbar_visible);
+                this._syncScrollable();
             },
         );
 
@@ -225,7 +235,27 @@ export class ResultList {
             return Clutter.EVENT_PROPAGATE;
         });
 
-        this._scrollbarController.setScrollable(this._scrollView.vscrollbar_visible);
+        this._syncScrollable();
+    }
+
+    _syncScrollable() {
+        if (!this._scrollbarController || !this._scrollView)
+            return;
+
+        if (!this._scrollView.visible) {
+            this._scrollbarController.setScrollable(false);
+            return;
+        }
+
+        const vadj = this._scrollView.vadjustment;
+        const adjOverflow = Boolean(
+            vadj && vadj.page_size > 0 && vadj.upper > vadj.page_size + 0.5,
+        );
+        const visibleFallback = Boolean(
+            this._scrollView.vscrollbar_visible &&
+            this._records.length > this._maxVisibleResults,
+        );
+        this._scrollbarController.setScrollable(adjOverflow || visibleFallback);
     }
 
     _onScrollViewMotion(event) {
@@ -233,13 +263,15 @@ export class ResultList {
             return Clutter.EVENT_PROPAGATE;
 
         const [stageX, stageY] = event.get_coords();
-        const moved = this._lastScrollPointerX !== null &&
-            this._lastScrollPointerY !== null &&
-            (Math.abs(stageX - this._lastScrollPointerX) > POINTER_MOVE_THRESHOLD_PX ||
-                Math.abs(stageY - this._lastScrollPointerY) > POINTER_MOVE_THRESHOLD_PX);
-
-        this._lastScrollPointerX = stageX;
-        this._lastScrollPointerY = stageY;
+        const {moved, nextX, nextY} = checkPointerMoved(
+            this._lastScrollPointerX,
+            this._lastScrollPointerY,
+            stageX,
+            stageY,
+            POINTER_MOVE_THRESHOLD_PX,
+        );
+        this._lastScrollPointerX = nextX;
+        this._lastScrollPointerY = nextY;
 
         if (!moved)
             return Clutter.EVENT_PROPAGATE;
@@ -362,6 +394,8 @@ export class ResultList {
     }
 
     ensureSelectedVisibleWithoutReveal() {
+        if (this._selectedKey && !(this._expandDirection === 'up' && this._pinScrollToDefault))
+            this._pendingKeepSelectionVisible = true;
         this._ensureSelectedVisible({revealScrollbar: false});
     }
 
@@ -515,6 +549,7 @@ export class ResultList {
             this._scrollView.show();
         if (!this.actor.visible)
             this.actor.show();
+        this._syncScrollable();
 
         // Preserve scroll position on incremental updates; only reset when
         // transitioning from empty or switching to a different top result on a new query.
@@ -671,13 +706,15 @@ export class ResultList {
                 return Clutter.EVENT_PROPAGATE;
 
             const [x, y] = event.get_coords();
-            const moved = this._lastPointerX !== null &&
-                this._lastPointerY !== null &&
-                (Math.abs(x - this._lastPointerX) > POINTER_MOVE_THRESHOLD_PX ||
-                    Math.abs(y - this._lastPointerY) > POINTER_MOVE_THRESHOLD_PX);
-
-            this._lastPointerX = x;
-            this._lastPointerY = y;
+            const {moved, nextX, nextY} = checkPointerMoved(
+                this._lastPointerX,
+                this._lastPointerY,
+                x,
+                y,
+                POINTER_MOVE_THRESHOLD_PX,
+            );
+            this._lastPointerX = nextX;
+            this._lastPointerY = nextY;
 
             if (moved && this._selectedKey !== record.key)
                 this.selectByKey(record.key, {fromPointer: true, scroll: false, isManual: true});
@@ -980,7 +1017,7 @@ export class ResultList {
         if (this._isClearing || this._mode === 'idle' || !this.actor.visible)
             return;
 
-        const containerNode = this.actor.peek_theme_node();
+        const containerNode = getResolvedThemeNode(this.actor);
         const containerVertChrome = containerNode ? containerNode.get_vertical_padding() : 0;
         const containerHorizChrome = containerNode ? containerNode.get_horizontal_padding() : 0;
         const maxScrollHeight = Math.max(0, Math.floor(maxAvailableHeight - containerVertChrome));
@@ -991,7 +1028,7 @@ export class ResultList {
 
         if ((this._mode === 'results' || this._mode === 'handover') &&
             this._scrollView.visible && this._records.length > 0) {
-            const listThemeNode = this._listBox.peek_theme_node();
+            const listThemeNode = getResolvedThemeNode(this._listBox);
             const spacing = listThemeNode ? listThemeNode.get_length('spacing') : 0;
             const listVertPad = listThemeNode ? listThemeNode.get_vertical_padding() : 0;
             const listHorizPad = listThemeNode ? listThemeNode.get_horizontal_padding() : 0;

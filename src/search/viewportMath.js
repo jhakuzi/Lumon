@@ -136,3 +136,28 @@ export function computeDefaultScrollValue({
 
     return 0;
 }
+
+/**
+ * Checks whether pointer coordinates moved beyond `threshold` relative to the
+ * last accepted baseline, accumulating sub-threshold motion instead of
+ * advancing the baseline on rejected events.
+ *
+ * @param {number|null} lastX Previous accepted X coordinate (or null before first event).
+ * @param {number|null} lastY Previous accepted Y coordinate (or null before first event).
+ * @param {number} x Current X coordinate.
+ * @param {number} y Current Y coordinate.
+ * @param {number} [threshold=1] Movement threshold in pixels.
+ * @returns {{moved: boolean, nextX: number, nextY: number}}
+ */
+export function checkPointerMoved(lastX, lastY, x, y, threshold = 1) {
+    if (lastX === null || lastY === null)
+        return {moved: false, nextX: x, nextY: y};
+
+    const moved =
+        Math.abs(x - lastX) > threshold ||
+        Math.abs(y - lastY) > threshold;
+
+    return moved
+        ? {moved: true, nextX: x, nextY: y}
+        : {moved: false, nextX: lastX, nextY: lastY};
+}

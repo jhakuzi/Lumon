@@ -6,6 +6,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
     MIN_USABLE_RESULTS_PX,
     computeAnchorGeometry,
+    mapMonitorConnectors,
     resolveTargetMonitor,
 } from './positionMath.js';
 
@@ -91,16 +92,7 @@ export class Positioner {
     _buildMonitorDescriptors(savedConnector = '') {
         const shellMonitors = Main.layoutManager.monitors ?? [];
         const monitorManager = this._getMonitorManager();
-
-        let savedConnectorIndex = -1;
-        if (savedConnector && monitorManager &&
-            typeof monitorManager.get_monitor_for_connector === 'function') {
-            try {
-                savedConnectorIndex = monitorManager.get_monitor_for_connector(savedConnector);
-            } catch {
-                savedConnectorIndex = -1;
-            }
-        }
+        const connectorsByIndex = mapMonitorConnectors(monitorManager, savedConnector);
 
         const descriptors = [];
         for (const mon of shellMonitors) {
@@ -108,7 +100,7 @@ export class Positioner {
                 continue;
             descriptors.push({
                 index: mon.index,
-                connector: mon.index === savedConnectorIndex ? savedConnector : '',
+                connector: connectorsByIndex.get(mon.index) ?? '',
                 x: mon.x,
                 y: mon.y,
                 width: mon.width,
