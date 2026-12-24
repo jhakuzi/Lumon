@@ -2,6 +2,9 @@ import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 
+import {presentShortcutDialog} from './shortcutDialog.js';
+import {matchesDefaultShortcut} from './shortcutUtils.js';
+
 function createShortcutLabel(accelerator, disabledText) {
     if (typeof Adw.ShortcutLabel === 'function') {
         return new Adw.ShortcutLabel({
@@ -45,7 +48,7 @@ function bindIntSpinRow(settings, key, row, signalCleanups) {
  *
  * Strictly GTK4/Libadwaita/Gio only — never imports GNOME Shell runtime modules.
  */
-export function createGeneralPage({settings, window: _window, gettext: _}) {
+export function createGeneralPage({settings, window, gettext: _}) {
     const signalCleanups = [];
 
     const page = new Adw.PreferencesPage({
@@ -68,14 +71,59 @@ export function createGeneralPage({settings, window: _window, gettext: _}) {
         settings.get_strv('toggle-shortcut')[0] ?? '',
         _('Disabled'),
     );
+
+    const resetButton = new Gtk.Button({
+        icon_name: 'edit-undo-symbolic',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['flat'],
+        tooltip_text: _('Reset Shortcut'),
+    });
+    resetButton.update_property(
+        [Gtk.AccessibleProperty.LABEL],
+        [_('Reset Shortcut')],
+    );
+
     shortcutRow.add_suffix(shortcutLabel);
+    shortcutRow.add_suffix(resetButton);
 
     const updateShortcutRow = () => {
         const shortcuts = settings.get_strv('toggle-shortcut');
         shortcutLabel.set_accelerator(shortcuts[0] ?? '');
+
+        if (shortcuts.length > 1) {
+            shortcutRow.set_subtitle(
+                _('Open or close Lumon (%d shortcuts configured)').replace(
+                    '%d',
+                    String(shortcuts.length),
+                ),
+            );
+        } else {
+            shortcutRow.set_subtitle(_('Open or close Lumon'));
+        }
+
+        resetButton.set_sensitive(!matchesDefaultShortcut(settings, 'toggle-shortcut'));
     };
+
     const shortcutChangedId = settings.connect('changed::toggle-shortcut', updateShortcutRow);
-    signalCleanups.push(() => settings.disconnect(shortcutChangedId));
+    const resetClickedId = resetButton.connect('clicked', () => {
+        settings.reset('toggle-shortcut');
+    });
+    const shortcutActivatedId = shortcutRow.connect('activated', () => {
+        presentShortcutDialog({
+            parentWindow: window,
+            settings,
+            key: 'toggle-shortcut',
+            gettext: _,
+            onClosed: () => shortcutRow.grab_focus(),
+        });
+    });
+
+    updateShortcutRow();
+    signalCleanups.push(() => {
+        settings.disconnect(shortcutChangedId);
+        resetButton.disconnect(resetClickedId);
+        shortcutRow.disconnect(shortcutActivatedId);
+    });
 
     keyboardGroup.add(shortcutRow);
     page.add(keyboardGroup);
