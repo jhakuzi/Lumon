@@ -2,7 +2,7 @@
  * Reuses active shell theme classes (.search-section-content, .search-entry,
  * .search-entry-icon, .list-search-result, .list-search-result-content,
  * .list-search-result-title, .list-search-result-description,
- * .search-statustext) so colors, radii, borders, and fonts follow the active
+ * .search-statustext) so colors, borders, and fonts follow the active
  * theme (e.g. Yaru-dark) without hardcoding theme values.
  */
 
@@ -15,13 +15,18 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-.lumon-search-entry {
+.lumon-container .lumon-search-entry,
+.lumon-container .lumon-search-entry:hover,
+.lumon-container .lumon-search-entry:focus,
+.lumon-container .lumon-search-entry:insensitive {
     margin: 0;
     width: auto;
+    border-radius: 9px;
 }
 
 .lumon-results-container {
-    margin-top: 8px;
+    margin: 0;
+    padding-top: 8px;
 }
 
 .lumon-results-scroll {
@@ -33,6 +38,14 @@
     spacing: 2px;
     padding: 0;
     margin: 0;
+}
+
+.lumon-results-list:ltr {
+    padding-right: 14px;
+}
+
+.lumon-results-list:rtl {
+    padding-left: 14px;
 }
 
 .lumon-result-row {

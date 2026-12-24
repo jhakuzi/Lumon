@@ -6,8 +6,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResultList} from './resultList.js';
 
-const OPEN_DURATION_MS = 100;
-const CLOSE_DURATION_MS = 90;
+const OPEN_DURATION_MS = 150;
+const CLOSE_DURATION_MS = 120;
 const SLIDE_OFFSET_PX = 8;
 
 /**
@@ -28,6 +28,7 @@ export class RunnerOverlay {
         this._lastScaleFactor = 1;
         this._lastGeom = null;
         this._collapsedHeight = 0;
+        this._openSeq = 0;
 
         this._backdrop = new St.Widget({
             style_class: 'lumon-backdrop',
@@ -40,6 +41,7 @@ export class RunnerOverlay {
         this._container = new St.BoxLayout({
             style_class: 'search-section-content lumon-container',
             orientation: Clutter.Orientation.VERTICAL,
+            clip_to_allocation: true,
             reactive: true,
         });
 
@@ -171,15 +173,14 @@ export class RunnerOverlay {
             return;
 
         this._resultList.setResults(items);
-        this._updateResultListHeight();
+        this._updateResultListHeight({animate: true});
     }
 
     clearSearchResults() {
         if (!this._resultList)
             return;
 
-        this._resultList.clear();
-        this._updateResultListHeight();
+        this._resultList.clear({animate: this._isOpen});
     }
 
     _savePreviousFocus() {
@@ -272,23 +273,21 @@ export class RunnerOverlay {
         return this._collapsedHeight;
     }
 
-    _updateResultListHeight() {
+    _updateResultListHeight({animate = true} = {}) {
         if (!this._resultList || !this._lastGeom)
             return;
 
         const {innerWidth} = this._getContainerChrome(this._lastGeom.width);
         const collapsedHeight = this._measureCollapsedHeight(this._lastGeom.width);
-        const resultsNode = this._resultList.actor?.peek_theme_node();
-        const resultsMargin = resultsNode
-            ? resultsNode.get_margin(St.Side.TOP) + resultsNode.get_margin(St.Side.BOTTOM)
-            : 0;
 
+        // Top spacing lives as padding inside .lumon-results-container so
+        // animated height transitions expand/collapse smoothly from 0px.
         const availableForResults = Math.max(
             0,
-            this._lastGeom.maxHeight - collapsedHeight - resultsMargin,
+            this._lastGeom.maxHeight - collapsedHeight,
         );
 
-        this._resultList.updateMaxHeight(innerWidth, availableForResults);
+        this._resultList.updateMaxHeight(innerWidth, availableForResults, {animate});
     }
 
     _applyLayout() {
@@ -308,7 +307,7 @@ export class RunnerOverlay {
         this._lastScaleFactor = geom.scaleFactor;
         this._lastGeom = geom;
 
-        this._updateResultListHeight();
+        this._updateResultListHeight({animate: false});
 
         return geom;
     }
@@ -320,7 +319,13 @@ export class RunnerOverlay {
         if (!this._backdrop || !this._container || !this._entry)
             return false;
 
+        // Invalidate any unfinished close callback and clear stale content
+        // before showing the overlay so reopening never flashes old results.
+        this._openSeq++;
         this._container.remove_all_transitions();
+        this._searchController?.cancel();
+        this._resultList?.clear({animate: false});
+        this._entry.set_text('');
 
         const previewGeom = this._positioner.computeGeometry(0);
         if (!previewGeom)
@@ -380,7 +385,7 @@ export class RunnerOverlay {
                 opacity: 255,
                 translation_y: 0,
                 duration: OPEN_DURATION_MS,
-                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
             });
         } else {
             this._container.set_opacity(255);
@@ -393,21 +398,23 @@ export class RunnerOverlay {
     close(immediate = false, restoreFocus = true) {
         if (!this._isOpen) {
             if (immediate && this._backdrop) {
+                this._openSeq++;
                 this._container?.remove_all_transitions();
-                this._resultList?.clear();
+                this._resultList?.clear({animate: false});
+                this._entry?.set_text('');
+                this._container?.set_opacity(255);
+                this._container?.set_translation(0, 0, 0);
                 this._backdrop.hide();
             }
             return;
         }
 
+        const closeSeq = ++this._openSeq;
         this._isOpen = false;
 
         this._searchController?.cancel();
-        this._resultList?.clear();
 
         const {wasRevoked} = this._releaseGrab();
-
-        this._entry?.set_text('');
 
         const previousFocus = this._previousFocus;
         this._clearPreviousFocus();
@@ -416,30 +423,42 @@ export class RunnerOverlay {
             previousFocus.grab_key_focus();
         }
 
-        if (!this._container || !this._backdrop)
+        if (!this._container || !this._backdrop) {
+            this._resultList?.clear({animate: false});
+            this._entry?.set_text('');
             return;
+        }
 
         this._container.remove_all_transitions();
 
         if (immediate || !St.Settings.get().enable_animations) {
+            this._resultList?.clear({animate: false});
+            this._entry?.set_text('');
             this._container.set_opacity(255);
             this._container.set_translation(0, 0, 0);
             this._backdrop.hide();
             return;
         }
 
+        // Preserve visible content during the close fade/slide and clear it
+        // once the animation finishes (guarded against rapid reopening).
         const slideOffset = Math.round(SLIDE_OFFSET_PX * this._lastScaleFactor);
         this._container.ease({
             opacity: 0,
             translation_y: -slideOffset,
             duration: CLOSE_DURATION_MS,
-            mode: Clutter.AnimationMode.EASE_IN_QUAD,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => {
-                if (!this._isOpen && this._backdrop && this._container) {
-                    this._backdrop.hide();
-                    this._container.set_opacity(255);
-                    this._container.set_translation(0, 0, 0);
+                if (this._isOpen || closeSeq !== this._openSeq ||
+                    !this._backdrop || !this._container) {
+                    return;
                 }
+
+                this._backdrop.hide();
+                this._resultList?.clear({animate: false});
+                this._entry?.set_text('');
+                this._container.set_opacity(255);
+                this._container.set_translation(0, 0, 0);
             },
         });
     }
