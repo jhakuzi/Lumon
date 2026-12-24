@@ -2,26 +2,49 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 const DEFAULT_REMOTE_DEBOUNCE_MS = 75;
+const DEFAULT_REMOTE_AGGREGATE_MS = 40;
+
+function buildSnapshotSignature(query, isPending, items) {
+    const entries = items.map(item => [
+        item.key ?? `${item.providerId ?? ''}:${item.id ?? ''}`,
+        item.name ?? '',
+        item.description ?? '',
+    ]);
+    return JSON.stringify([query, Boolean(isPending), entries]);
+}
 
 /**
  * Coordinates progressive asynchronous search across local and remote providers.
  *
  * - Local providers run immediately and publish as soon as ready.
- * - Remote providers share a lightweight debounce to reduce D-Bus traffic.
+ * - Remote providers share a lightweight debounce to reduce D-Bus traffic and a
+ *   bounded aggregation window to coalesce closely spaced visual updates.
  * - Provider results are published incrementally in deterministic provider order.
- * - Every async callback validates query sequence, cancellation, and registration.
+ * - Every async callback validates query sequence, cancellation, and provider
+ *   instance identity so replaced/destroyed adapters cannot publish stale results.
  */
 export class SearchController {
-    constructor(providers, callbacks = {}, {remoteDebounceMs = DEFAULT_REMOTE_DEBOUNCE_MS} = {}) {
+    constructor(
+        providers,
+        callbacks = {},
+        {
+            remoteDebounceMs = DEFAULT_REMOTE_DEBOUNCE_MS,
+            remoteAggregateMs = DEFAULT_REMOTE_AGGREGATE_MS,
+            onError = null,
+        } = {},
+    ) {
         this._providers = Array.isArray(providers) ? [...providers] : [];
-        this._activeProviderIds = new Set(this._providers.map(p => p.id));
+        this._activeProviders = new Map(this._providers.map(p => [p.id, p]));
         this._callbacks = callbacks;
         this._remoteDebounceMs = remoteDebounceMs;
+        this._remoteAggregateMs = remoteAggregateMs;
+        this._onError = onError;
 
         this._querySeq = 0;
         this._currentQuery = '';
         this._currentTerms = [];
         this._hasPublishedForCurrentQuery = false;
+        this._lastPublishedSignature = null;
 
         this._currentResults = new Map();
         this._cancellables = new Map();
@@ -35,7 +58,8 @@ export class SearchController {
 
     /**
      * Replaces the active provider list at runtime (e.g. when GNOME search
-     * settings change), cancelling removed providers and dropping their results.
+     * settings change), cancelling removed or replaced provider instances and
+     * dropping their obsolete results and subsearch state immediately.
      *
      * @param {Array<object>} providers Ordered provider instances.
      */
@@ -44,37 +68,46 @@ export class SearchController {
             return;
 
         const nextProviders = Array.isArray(providers) ? [...providers] : [];
-        const nextIds = new Set(nextProviders.map(p => p.id));
-        let changedActive = false;
+        const nextMap = new Map(nextProviders.map(p => [p.id, p]));
+        const orderChanged =
+            this._providers.length !== nextProviders.length ||
+            this._providers.some((provider, idx) => provider.id !== nextProviders[idx].id);
 
+        let changedActive = orderChanged;
+
+        for (const [id, prevProvider] of this._activeProviders.entries()) {
+            const nextProvider = nextMap.get(id);
+            if (nextProvider === prevProvider)
+                continue;
+
+            const cancellable = this._cancellables.get(id);
+            if (cancellable) {
+                cancellable.cancel();
+                this._cancellables.delete(id);
+            }
+
+            if (this._currentResults.delete(id))
+                changedActive = true;
+
+            if (this._pendingProviders.delete(id))
+                changedActive = true;
+
+            this._providerStates.delete(id);
+        }
+
+        // Also drop orphaned keys if any existed outside _activeProviders.
         for (const [id, cancellable] of this._cancellables.entries()) {
-            if (!nextIds.has(id)) {
+            if (!nextMap.has(id)) {
                 cancellable.cancel();
                 this._cancellables.delete(id);
             }
         }
 
-        for (const id of [...this._currentResults.keys()]) {
-            if (!nextIds.has(id)) {
-                this._currentResults.delete(id);
-                changedActive = true;
-            }
-        }
-
-        for (const id of [...this._pendingProviders]) {
-            if (!nextIds.has(id)) {
-                this._pendingProviders.delete(id);
-                changedActive = true;
-            }
-        }
-
-        for (const id of [...this._providerStates.keys()]) {
-            if (!nextIds.has(id))
-                this._providerStates.delete(id);
-        }
-
         this._providers = nextProviders;
-        this._activeProviderIds = nextIds;
+        this._activeProviders = nextMap;
+
+        if (changedActive)
+            this._lastPublishedSignature = null;
 
         if (this._currentQuery && changedActive) {
             this._clearFlushSource();
@@ -101,6 +134,7 @@ export class SearchController {
             this._currentQuery = '';
             this._currentTerms = [];
             this._hasPublishedForCurrentQuery = false;
+            this._lastPublishedSignature = null;
             this._currentResults.clear();
             this._pendingProviders.clear();
             this._providerStates.clear();
@@ -114,6 +148,7 @@ export class SearchController {
         this._currentQuery = query;
         this._currentTerms = terms;
         this._hasPublishedForCurrentQuery = false;
+        this._lastPublishedSignature = null;
         this._currentResults.clear();
         this._pendingProviders.clear();
 
@@ -149,7 +184,7 @@ export class SearchController {
                     return GLib.SOURCE_REMOVE;
 
                 for (const provider of remoteProviders) {
-                    if (this._activeProviderIds.has(provider.id))
+                    if (this._activeProviders.get(provider.id) === provider)
                         this._dispatchProvider(provider, query, terms, seq, true);
                 }
                 return GLib.SOURCE_REMOVE;
@@ -165,6 +200,7 @@ export class SearchController {
         const state = this._providerStates.get(providerId);
         const canSubsearch = Boolean(
             state &&
+            state.provider === provider &&
             state.lastCompletedQuery &&
             query.toLowerCase().startsWith(state.lastCompletedQuery.toLowerCase()) &&
             Array.isArray(state.lastFullIds) &&
@@ -179,13 +215,16 @@ export class SearchController {
             promise = Promise.reject(e);
         }
 
+        const isCurrent = () => (
+            !this._destroyed &&
+            seq === this._querySeq &&
+            !cancellable.is_cancelled() &&
+            this._activeProviders.get(providerId) === provider
+        );
+
         promise.then(result => {
-            if (this._destroyed ||
-                seq !== this._querySeq ||
-                cancellable.is_cancelled() ||
-                !this._activeProviderIds.has(providerId)) {
+            if (!isCurrent())
                 return;
-            }
 
             if (this._cancellables.get(providerId) === cancellable)
                 this._cancellables.delete(providerId);
@@ -198,6 +237,7 @@ export class SearchController {
 
             if (ok) {
                 this._providerStates.set(providerId, {
+                    provider,
                     lastCompletedQuery: query,
                     lastFullIds: ids,
                 });
@@ -212,19 +252,19 @@ export class SearchController {
                 this._scheduleFlush(seq);
             }
         }).catch(e => {
-            if (this._destroyed ||
-                seq !== this._querySeq ||
-                cancellable.is_cancelled() ||
-                !this._activeProviderIds.has(providerId)) {
+            if (!isCurrent())
                 return;
-            }
 
             if (this._cancellables.get(providerId) === cancellable)
                 this._cancellables.delete(providerId);
 
             this._pendingProviders.delete(providerId);
             this._currentResults.set(providerId, []);
-            console.error(`[Lumon] Search provider "${providerId}" failed: ${e}`);
+
+            if (this._onError)
+                this._onError(providerId, e);
+            else
+                console.error(`[Lumon] Search provider "${providerId}" failed: ${e}`);
 
             if (!coalescePublish || this._pendingProviders.size === 0) {
                 this._clearFlushSource();
@@ -239,14 +279,25 @@ export class SearchController {
         if (this._flushSourceId)
             return;
 
-        this._flushSourceId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        const onFlush = () => {
             this._flushSourceId = 0;
             if (this._destroyed || seq !== this._querySeq)
                 return GLib.SOURCE_REMOVE;
 
             this._publish();
             return GLib.SOURCE_REMOVE;
-        });
+        };
+
+        if (this._remoteAggregateMs <= 0) {
+            this._flushSourceId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, onFlush);
+            return;
+        }
+
+        this._flushSourceId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            this._remoteAggregateMs,
+            onFlush,
+        );
     }
 
     _publish() {
@@ -263,12 +314,18 @@ export class SearchController {
                 items.push(item);
         }
 
-        const isNewQuery = !this._hasPublishedForCurrentQuery;
         const isPending = this._pendingProviders.size > 0;
+        const signature = buildSnapshotSignature(this._currentQuery, isPending, items);
+        if (this._hasPublishedForCurrentQuery && signature === this._lastPublishedSignature)
+            return;
+
+        const isNewQuery = !this._hasPublishedForCurrentQuery;
         this._hasPublishedForCurrentQuery = true;
+        this._lastPublishedSignature = signature;
 
         this._callbacks?.onResults?.({
             query: this._currentQuery,
+            querySeq: this._querySeq,
             items,
             isNewQuery,
             isPending,
@@ -303,6 +360,7 @@ export class SearchController {
         this._currentQuery = '';
         this._currentTerms = [];
         this._hasPublishedForCurrentQuery = false;
+        this._lastPublishedSignature = null;
         this._currentResults.clear();
         this._pendingProviders.clear();
         this._providerStates.clear();
@@ -312,7 +370,8 @@ export class SearchController {
         this._destroyed = true;
         this.cancel();
         this._providers = [];
-        this._activeProviderIds.clear();
+        this._activeProviders.clear();
         this._callbacks = null;
+        this._onError = null;
     }
 }
