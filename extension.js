@@ -25,8 +25,9 @@ export default class LumonExtension extends Extension {
         this._settings = this.getSettings();
 
         this._providerRegistry = new ProviderRegistry({
-            onProvidersChanged: providers => {
-                this._searchController?.setProviders(providers);
+            settings: this._settings,
+            onProvidersChanged: (providers, meta = {}) => {
+                this._searchController?.setProviders(providers, meta);
                 this._overlay?.onProvidersChanged(providers);
             },
         });
@@ -36,6 +37,19 @@ export default class LumonExtension extends Extension {
             {
                 onResults: payload => this._overlay?.setSearchResults(payload),
                 onCleared: () => this._overlay?.clearSearchResults(),
+            },
+            {
+                enableSearchPrefixes: this._settings.get_boolean('enable-search-prefixes'),
+                localCapabilities: this._providerRegistry.getLocalCapabilities(),
+            },
+        );
+
+        this._prefixesChangedId = this._settings.connect(
+            'changed::enable-search-prefixes',
+            () => {
+                this._searchController?.setEnableSearchPrefixes(
+                    this._settings.get_boolean('enable-search-prefixes'),
+                );
             },
         );
 
@@ -114,6 +128,11 @@ export default class LumonExtension extends Extension {
         if (this._overlay) {
             this._overlay.destroy();
             this._overlay = null;
+        }
+
+        if (this._prefixesChangedId && this._settings) {
+            this._settings.disconnect(this._prefixesChangedId);
+            this._prefixesChangedId = 0;
         }
 
         if (this._searchController) {

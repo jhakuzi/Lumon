@@ -444,7 +444,7 @@ export class ResultList {
         if (this._isClearing)
             this._cancelClearing();
 
-        if (mode === 'pending' || mode === 'no-results') {
+        if (mode === 'pending' || mode === 'no-results' || mode === 'status') {
             this._scrollbarController?.setScrollable(false);
             this._showStatus(statusText || (mode === 'pending' ? 'Searching…' : 'No results'));
             return;

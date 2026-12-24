@@ -1,17 +1,20 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {parseSearchQuery} from './queryParser.js';
+
 const DEFAULT_REMOTE_DEBOUNCE_MS = 75;
 const DEFAULT_REMOTE_AGGREGATE_MS = 35;
+const NO_PROVIDERS_MESSAGE = 'No search providers enabled';
 
-function buildSnapshotSignature(query, querySeq, isPending, items) {
+function buildSnapshotSignature(query, querySeq, isPending, items, statusMessage = '') {
     const entries = items.map(item => [
         item.key ?? `${item.providerId ?? ''}:${item.id ?? ''}`,
         item.name ?? '',
         item.description ?? '',
         item.clipboardText ?? '',
     ]);
-    return JSON.stringify([query, querySeq, Boolean(isPending), entries]);
+    return JSON.stringify([query, querySeq, Boolean(isPending), statusMessage, entries]);
 }
 
 /**
@@ -31,6 +34,8 @@ export class SearchController {
         {
             remoteDebounceMs = DEFAULT_REMOTE_DEBOUNCE_MS,
             remoteAggregateMs = DEFAULT_REMOTE_AGGREGATE_MS,
+            enableSearchPrefixes = false,
+            localCapabilities = {searchApplications: true, searchSystemActions: true},
             onError = null,
         } = {},
     ) {
@@ -39,11 +44,18 @@ export class SearchController {
         this._callbacks = callbacks;
         this._remoteDebounceMs = remoteDebounceMs;
         this._remoteAggregateMs = remoteAggregateMs;
+        this._enableSearchPrefixes = Boolean(enableSearchPrefixes);
+        this._localCapabilities = {
+            searchApplications: localCapabilities?.searchApplications !== false,
+            searchSystemActions: localCapabilities?.searchSystemActions !== false,
+        };
         this._onError = onError;
 
         this._querySeq = 0;
+        this._currentRawQuery = '';
         this._currentQuery = '';
         this._currentTerms = [];
+        this._lastCategoryKey = 'global';
         this._hasPublishedForCurrentQuery = false;
         this._lastPublishedSignature = null;
 
@@ -61,16 +73,42 @@ export class SearchController {
         return this._querySeq;
     }
 
+    setEnableSearchPrefixes(enabled) {
+        const next = Boolean(enabled);
+        if (this._enableSearchPrefixes === next)
+            return;
+
+        this._enableSearchPrefixes = next;
+        this._providerStates.clear();
+
+        if (!this._destroyed && this._currentRawQuery)
+            this.search(this._currentRawQuery);
+    }
+
+    setLocalCapabilities(capabilities) {
+        if (!capabilities)
+            return;
+
+        this._localCapabilities = {
+            searchApplications: capabilities.searchApplications !== false,
+            searchSystemActions: capabilities.searchSystemActions !== false,
+        };
+    }
+
     /**
-     * Replaces the active provider list at runtime (e.g. when GNOME search
-     * settings change), cancelling removed or replaced provider instances and
-     * dropping their obsolete results and subsearch state immediately.
+     * Replaces the active provider list at runtime (e.g. when GNOME or Lumon
+     * search settings change), cancelling removed or replaced provider instances
+     * and dropping their obsolete results and subsearch state immediately.
      *
      * @param {Array<object>} providers Ordered provider instances.
+     * @param {{needsRequery?: boolean, localCapabilities?: object|null}} [options={}]
      */
-    setProviders(providers) {
+    setProviders(providers, {needsRequery = false, localCapabilities = null} = {}) {
         if (this._destroyed)
             return;
+
+        if (localCapabilities)
+            this.setLocalCapabilities(localCapabilities);
 
         const nextProviders = Array.isArray(providers) ? [...providers] : [];
         const nextMap = new Map(nextProviders.map(p => [p.id, p]));
@@ -111,13 +149,52 @@ export class SearchController {
         this._providers = nextProviders;
         this._activeProviders = nextMap;
 
-        if (changedActive)
+        if (changedActive || needsRequery)
             this._lastPublishedSignature = null;
 
-        if (this._currentQuery && changedActive) {
-            this._clearFlushSource();
-            this._publish();
+        if (this._currentRawQuery) {
+            if (needsRequery) {
+                this._providerStates.clear();
+                this.search(this._currentRawQuery);
+            } else if (changedActive) {
+                this._clearFlushSource();
+                this._publish();
+            }
         }
+    }
+
+    _resolveTargetProviders(parsed) {
+        if (!parsed.isPrefixed)
+            return this._providers;
+
+        const targetIds = new Set(parsed.targetProviderIds ?? []);
+        return this._providers.filter(provider => {
+            if (!targetIds.has(provider.id))
+                return false;
+            if (parsed.localFilter === 'apps-only' && provider.id === 'applications')
+                return this._localCapabilities.searchApplications;
+            return true;
+        });
+    }
+
+    _emitStatus({seq, query, statusMessage, categoryChanged}) {
+        this._hasPublishedForCurrentQuery = true;
+        this._lastPublishedSignature = buildSnapshotSignature(
+            query,
+            seq,
+            false,
+            [],
+            statusMessage,
+        );
+        this._callbacks?.onResults?.({
+            query,
+            querySeq: seq,
+            items: [],
+            isNewQuery: true,
+            isPending: false,
+            statusMessage,
+            categoryChanged,
+        });
     }
 
     /**
@@ -133,11 +210,17 @@ export class SearchController {
         this._clearFlushSource();
         this._cancelAllInFlight();
 
-        const query = (rawQuery ?? '').trim();
-        if (!query) {
+        const raw = String(rawQuery ?? '');
+        const parsed = parseSearchQuery(raw, {
+            enablePrefixes: this._enableSearchPrefixes,
+        });
+
+        if (parsed.isEmpty) {
             this._querySeq++;
+            this._currentRawQuery = '';
             this._currentQuery = '';
             this._currentTerms = [];
+            this._lastCategoryKey = 'global';
             this._hasPublishedForCurrentQuery = false;
             this._lastPublishedSignature = null;
             this._currentResults.clear();
@@ -148,19 +231,59 @@ export class SearchController {
         }
 
         const seq = ++this._querySeq;
-        const terms = query.split(/\s+/).filter(Boolean);
+        const categoryChanged = this._lastCategoryKey !== parsed.categoryKey;
+        if (categoryChanged)
+            this._providerStates.clear();
 
-        this._currentQuery = query;
-        this._currentTerms = terms;
+        this._currentRawQuery = raw;
+        this._currentQuery = parsed.query || parsed.prefix || '';
+        this._currentTerms = parsed.terms;
+        this._lastCategoryKey = parsed.categoryKey;
         this._hasPublishedForCurrentQuery = false;
         this._lastPublishedSignature = null;
         this._currentResults.clear();
         this._pendingProviders.clear();
 
+        const targets = this._resolveTargetProviders(parsed);
+
+        if (parsed.isPrefixOnly) {
+            const message = targets.length > 0
+                ? parsed.hint
+                : parsed.unavailableMessage;
+            this._emitStatus({
+                seq,
+                query: this._currentQuery,
+                statusMessage: message,
+                categoryChanged,
+            });
+            return;
+        }
+
+        if (parsed.isPrefixed && targets.length === 0) {
+            this._emitStatus({
+                seq,
+                query: this._currentQuery,
+                statusMessage: parsed.unavailableMessage,
+                categoryChanged,
+            });
+            return;
+        }
+
+        if (!parsed.isPrefixed && targets.length === 0) {
+            this._emitStatus({
+                seq,
+                query: this._currentQuery,
+                statusMessage: NO_PROVIDERS_MESSAGE,
+                categoryChanged,
+            });
+            return;
+        }
+
         const localProviders = [];
         const remoteProviders = [];
+        const searchOptions = parsed.localFilter ? {localFilter: parsed.localFilter} : {};
 
-        for (const provider of this._providers) {
+        for (const provider of targets) {
             this._pendingProviders.add(provider.id);
             if (provider.isRemote)
                 remoteProviders.push(provider);
@@ -168,15 +291,33 @@ export class SearchController {
                 localProviders.push(provider);
         }
 
-        for (const provider of localProviders)
-            this._dispatchProvider(provider, query, terms, seq, false);
+        for (const provider of localProviders) {
+            this._dispatchProvider(
+                provider,
+                this._currentQuery,
+                parsed.terms,
+                seq,
+                false,
+                searchOptions,
+                categoryChanged,
+            );
+        }
 
         if (remoteProviders.length === 0)
             return;
 
         if (this._remoteDebounceMs <= 0) {
-            for (const provider of remoteProviders)
-                this._dispatchProvider(provider, query, terms, seq, true);
+            for (const provider of remoteProviders) {
+                this._dispatchProvider(
+                    provider,
+                    this._currentQuery,
+                    parsed.terms,
+                    seq,
+                    true,
+                    searchOptions,
+                    categoryChanged,
+                );
+            }
             return;
         }
 
@@ -189,15 +330,24 @@ export class SearchController {
                     return GLib.SOURCE_REMOVE;
 
                 for (const provider of remoteProviders) {
-                    if (this._activeProviders.get(provider.id) === provider)
-                        this._dispatchProvider(provider, query, terms, seq, true);
+                    if (this._activeProviders.get(provider.id) === provider) {
+                        this._dispatchProvider(
+                            provider,
+                            this._currentQuery,
+                            parsed.terms,
+                            seq,
+                            true,
+                            searchOptions,
+                            categoryChanged,
+                        );
+                    }
                 }
                 return GLib.SOURCE_REMOVE;
             },
         );
     }
 
-    _dispatchProvider(provider, query, terms, seq, coalescePublish) {
+    _dispatchProvider(provider, query, terms, seq, coalescePublish, searchOptions = {}, categoryChanged = false) {
         const providerId = provider.id;
         const cancellable = new Gio.Cancellable();
         this._cancellables.set(providerId, cancellable);
@@ -215,7 +365,7 @@ export class SearchController {
 
         let promise;
         try {
-            promise = Promise.resolve(provider.search(terms, cancellable, previousIds));
+            promise = Promise.resolve(provider.search(terms, cancellable, previousIds, searchOptions));
         } catch (e) {
             promise = Promise.reject(e);
         }
@@ -252,9 +402,9 @@ export class SearchController {
 
             if (!coalescePublish || this._pendingProviders.size === 0) {
                 this._clearFlushSource();
-                this._publish();
+                this._publish({categoryChanged});
             } else {
-                this._scheduleFlush(seq);
+                this._scheduleFlush(seq, categoryChanged);
             }
         }).catch(e => {
             if (!isCurrent())
@@ -273,14 +423,14 @@ export class SearchController {
 
             if (!coalescePublish || this._pendingProviders.size === 0) {
                 this._clearFlushSource();
-                this._publish();
+                this._publish({categoryChanged});
             } else {
-                this._scheduleFlush(seq);
+                this._scheduleFlush(seq, categoryChanged);
             }
         });
     }
 
-    _scheduleFlush(seq) {
+    _scheduleFlush(seq, categoryChanged = false) {
         if (this._flushSourceId)
             return;
 
@@ -289,7 +439,7 @@ export class SearchController {
             if (this._destroyed || seq !== this._querySeq)
                 return GLib.SOURCE_REMOVE;
 
-            this._publish();
+            this._publish({categoryChanged});
             return GLib.SOURCE_REMOVE;
         };
 
@@ -305,7 +455,7 @@ export class SearchController {
         );
     }
 
-    _publish() {
+    _publish({categoryChanged = false} = {}) {
         if (this._destroyed || !this._currentQuery)
             return;
 
@@ -339,6 +489,7 @@ export class SearchController {
             items,
             isNewQuery,
             isPending,
+            categoryChanged: isNewQuery && categoryChanged,
         });
     }
 
@@ -367,8 +518,10 @@ export class SearchController {
         this._clearDebounceSource();
         this._clearFlushSource();
         this._cancelAllInFlight();
+        this._currentRawQuery = '';
         this._currentQuery = '';
         this._currentTerms = [];
+        this._lastCategoryKey = 'global';
         this._hasPublishedForCurrentQuery = false;
         this._lastPublishedSignature = null;
         this._currentResults.clear();

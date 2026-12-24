@@ -104,6 +104,8 @@ export class PresentationController {
         items = [],
         isNewQuery = false,
         isPending = false,
+        statusMessage = '',
+        categoryChanged = false,
     } = {}) {
         if (this._destroyed)
             return;
@@ -115,11 +117,25 @@ export class PresentationController {
         this._lastIsPending = Boolean(isPending);
         this._lastIsNewQuery = Boolean(isNewQuery);
 
+        // Case 0: Explicit contextual status (prefix hint, unavailable provider,
+        // or no providers enabled). Never show stale rows or "No results".
+        if (statusMessage && nextActionable.length === 0 && !isPending) {
+            this._cancelHandover();
+            this._cancelShrink();
+            this._mode = 'status';
+            this._wasExpanded = true;
+            this._actionableItems = [];
+            this._displayItems = [];
+            this._shrinkTailItems = [];
+            this._emit(statusMessage);
+            return;
+        }
+
         // Case 1: Current query has usable results.
         if (nextActionable.length > 0) {
             this._cancelHandover();
 
-            const prevDisplay = this._displayItems;
+            const prevDisplay = categoryChanged ? [] : this._displayItems;
             const sameTop = prevDisplay.length > 0 &&
                 nextActionable[0].key === prevDisplay[0].key;
 
@@ -172,6 +188,15 @@ export class PresentationController {
             this._cancelShrink();
             this._shrinkTailItems = [];
             this._actionableItems = [];
+
+            if (categoryChanged) {
+                this._displayItems = [];
+                this._cancelHandover();
+                this._mode = 'pending';
+                this._wasExpanded = true;
+                this._emit('Searching…');
+                return;
+            }
 
             if (this._handoverDeadlineMs === null)
                 this._handoverDeadlineMs = nowMs + this._handoverTimeoutMs;
