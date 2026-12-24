@@ -2,7 +2,7 @@ UUID = lumon@jhakuzi
 INSTALL_DIR = $(HOME)/.local/share/gnome-shell/extensions/$(UUID)
 SCHEMA_DIR = schemas
 PACKAGE = $(UUID).shell-extension.zip
-JS_FILES = extension.js src/positioning.js src/keybindings.js src/overlay.js
+JS_FILES = extension.js src/positioning.js src/keybindings.js src/overlay.js src/resultList.js src/search/appSearchProvider.js src/search/searchController.js
 
 .PHONY: all schemas build check pack install uninstall enable disable clean
 
@@ -37,9 +37,10 @@ pack: build
 
 install: build
 	rm -rf $(INSTALL_DIR)
-	mkdir -p $(INSTALL_DIR)/src $(INSTALL_DIR)/$(SCHEMA_DIR)
+	mkdir -p $(INSTALL_DIR)/src/search $(INSTALL_DIR)/$(SCHEMA_DIR)
 	cp metadata.json extension.js stylesheet.css $(INSTALL_DIR)/
 	cp src/*.js $(INSTALL_DIR)/src/
+	cp src/search/*.js $(INSTALL_DIR)/src/search/
 	cp $(SCHEMA_DIR)/org.gnome.shell.extensions.lumon.gschema.xml $(INSTALL_DIR)/$(SCHEMA_DIR)/
 	cp $(SCHEMA_DIR)/gschemas.compiled $(INSTALL_DIR)/$(SCHEMA_DIR)/
 	@echo "Installed $(UUID) to $(INSTALL_DIR)"

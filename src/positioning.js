@@ -123,11 +123,13 @@ export class Positioner {
         const minY = workArea.y + vertMargin;
         const maxY = Math.max(minY, workArea.y + workArea.height - preferredHeight - vertMargin);
         const y = Math.max(minY, Math.min(rawY, maxY));
+        const maxHeight = Math.max(preferredHeight, (workArea.y + workArea.height - vertMargin) - y);
 
         return {
             x,
             y,
             width,
+            maxHeight,
             scaleFactor,
             workArea,
             monitor,

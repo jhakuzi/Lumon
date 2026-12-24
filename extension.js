@@ -6,10 +6,21 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {KeybindingManager} from './src/keybindings.js';
 import {RunnerOverlay} from './src/overlay.js';
 import {Positioner} from './src/positioning.js';
+import {AppSearchProvider} from './src/search/appSearchProvider.js';
+import {SearchController} from './src/search/searchController.js';
 
 export default class LumonExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
+
+        this._appSearchProvider = new AppSearchProvider();
+        this._searchController = new SearchController(
+            [this._appSearchProvider],
+            {
+                onResults: (_query, items) => this._overlay?.setSearchResults(items),
+                onCleared: () => this._overlay?.clearSearchResults(),
+            },
+        );
 
         this._positioner = new Positioner(
             this._settings,
@@ -19,6 +30,7 @@ export default class LumonExtension extends Extension {
         this._overlay = new RunnerOverlay(
             this._settings,
             this._positioner,
+            this._searchController,
         );
 
         this._keybindings = new KeybindingManager(
@@ -53,6 +65,16 @@ export default class LumonExtension extends Extension {
         if (this._overlay) {
             this._overlay.destroy();
             this._overlay = null;
+        }
+
+        if (this._searchController) {
+            this._searchController.destroy();
+            this._searchController = null;
+        }
+
+        if (this._appSearchProvider) {
+            this._appSearchProvider.destroy();
+            this._appSearchProvider = null;
         }
 
         if (this._positioner) {

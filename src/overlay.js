@@ -4,24 +4,30 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {ResultList} from './resultList.js';
+
 const OPEN_DURATION_MS = 100;
 const CLOSE_DURATION_MS = 90;
 const SLIDE_OFFSET_PX = 8;
 
 /**
  * Minimal, native St runner overlay with modal keyboard grabbing,
- * Escape/outside-click dismissal, focus restoration, and subtle animations.
+ * Escape/outside-click dismissal, focus restoration, dynamic search results,
+ * and subtle animations.
  */
 export class RunnerOverlay {
-    constructor(settings, positioner) {
+    constructor(settings, positioner, searchController = null) {
         this._settings = settings;
         this._positioner = positioner;
+        this._searchController = searchController;
         this._isOpen = false;
         this._grab = null;
         this._grabRevokedId = 0;
         this._previousFocus = null;
         this._previousFocusDestroyId = 0;
         this._lastScaleFactor = 1;
+        this._lastGeom = null;
+        this._collapsedHeight = 0;
 
         this._backdrop = new St.Widget({
             style_class: 'lumon-backdrop',
@@ -49,7 +55,12 @@ export class RunnerOverlay {
             }),
         });
 
+        this._resultList = new ResultList({
+            onActivate: item => this._activateResult(item),
+        });
+
         this._container.add_child(this._entry);
+        this._container.add_child(this._resultList.actor);
         this._backdrop.add_child(this._container);
         Main.uiGroup.add_child(this._backdrop);
 
@@ -66,6 +77,14 @@ export class RunnerOverlay {
         this._entryKeyPressId = this._entry.clutter_text.connect(
             'key-press-event',
             (_actor, event) => this._onKeyPressEvent(event),
+        );
+
+        this._entryTextChangedId = this._entry.clutter_text.connect(
+            'text-changed',
+            () => {
+                if (this._isOpen)
+                    this._searchController?.search(this._entry.get_text());
+            },
         );
 
         this._stageSizeChangedId = global.stage.connect(
@@ -99,12 +118,68 @@ export class RunnerOverlay {
         if (!this._isOpen)
             return Clutter.EVENT_PROPAGATE;
 
-        if (event.get_key_symbol() === Clutter.KEY_Escape) {
+        const keySymbol = event.get_key_symbol();
+
+        if (keySymbol === Clutter.KEY_Escape) {
             this.close();
             return Clutter.EVENT_STOP;
         }
 
+        if (keySymbol === Clutter.KEY_Down) {
+            if (this._resultList?.hasResults) {
+                this._resultList.selectNext();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        if (keySymbol === Clutter.KEY_Up) {
+            if (this._resultList?.hasResults) {
+                this._resultList.selectPrevious();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        if (keySymbol === Clutter.KEY_Return || keySymbol === Clutter.KEY_KP_Enter) {
+            const selected = this._resultList?.getSelectedItem();
+            if (selected)
+                this._activateResult(selected);
+            return Clutter.EVENT_STOP;
+        }
+
         return Clutter.EVENT_PROPAGATE;
+    }
+
+    _activateResult(item) {
+        if (!item)
+            return;
+
+        // Release Lumon's modal grab and close before activating the target so
+        // focus/confirmation dialogs work natively and input is never blocked.
+        this.close(true, false);
+
+        try {
+            item.activate?.();
+        } catch (e) {
+            console.error(`[Lumon] Failed to activate result "${item.id}": ${e}`);
+        }
+    }
+
+    setSearchResults(items) {
+        if (!this._isOpen || !this._resultList)
+            return;
+
+        this._resultList.setResults(items);
+        this._updateResultListHeight();
+    }
+
+    clearSearchResults() {
+        if (!this._resultList)
+            return;
+
+        this._resultList.clear();
+        this._updateResultListHeight();
     }
 
     _savePreviousFocus() {
@@ -162,6 +237,60 @@ export class RunnerOverlay {
         return {released: true, wasRevoked};
     }
 
+    _getContainerChrome(width) {
+        const node = this._container?.peek_theme_node();
+        const horizPad = node ? node.get_horizontal_padding() : 0;
+        const vertPad = node ? node.get_vertical_padding() : 0;
+        const horizBorder = node
+            ? node.get_border_width(St.Side.LEFT) + node.get_border_width(St.Side.RIGHT)
+            : 0;
+        const vertBorder = node
+            ? node.get_border_width(St.Side.TOP) + node.get_border_width(St.Side.BOTTOM)
+            : 0;
+
+        return {
+            innerWidth: Math.max(0, width - horizPad - horizBorder),
+            vertChrome: vertPad + vertBorder,
+        };
+    }
+
+    _measureCollapsedHeight(width) {
+        if (!this._container || !this._entry)
+            return 0;
+
+        if (!this._resultList?.isVisible) {
+            const [, natHeight] = this._container.get_preferred_height(width);
+            this._collapsedHeight = natHeight;
+            return natHeight;
+        }
+
+        const {innerWidth, vertChrome} = this._getContainerChrome(width);
+        const [, entryHeight] = this._entry.get_preferred_height(innerWidth);
+        const measured = entryHeight + vertChrome;
+        if (measured > 0)
+            this._collapsedHeight = measured;
+        return this._collapsedHeight;
+    }
+
+    _updateResultListHeight() {
+        if (!this._resultList || !this._lastGeom)
+            return;
+
+        const {innerWidth} = this._getContainerChrome(this._lastGeom.width);
+        const collapsedHeight = this._measureCollapsedHeight(this._lastGeom.width);
+        const resultsNode = this._resultList.actor?.peek_theme_node();
+        const resultsMargin = resultsNode
+            ? resultsNode.get_margin(St.Side.TOP) + resultsNode.get_margin(St.Side.BOTTOM)
+            : 0;
+
+        const availableForResults = Math.max(
+            0,
+            this._lastGeom.maxHeight - collapsedHeight - resultsMargin,
+        );
+
+        this._resultList.updateMaxHeight(innerWidth, availableForResults);
+    }
+
     _applyLayout() {
         const initialGeom = this._positioner.computeGeometry(0);
         if (!initialGeom)
@@ -170,11 +299,16 @@ export class RunnerOverlay {
         this._backdrop.set_size(global.stage.width, global.stage.height);
         this._container.set_width(initialGeom.width);
 
-        const [, natHeight] = this._container.get_preferred_height(initialGeom.width);
-        const geom = this._positioner.computeGeometry(natHeight) ?? initialGeom;
+        // Anchor vertically using the compact search-entry-only height so the
+        // entry stays fixed while results expand downward.
+        const collapsedHeight = this._measureCollapsedHeight(initialGeom.width);
+        const geom = this._positioner.computeGeometry(collapsedHeight) ?? initialGeom;
 
         this._container.set_position(geom.x, geom.y);
         this._lastScaleFactor = geom.scaleFactor;
+        this._lastGeom = geom;
+
+        this._updateResultListHeight();
 
         return geom;
     }
@@ -256,10 +390,11 @@ export class RunnerOverlay {
         return true;
     }
 
-    close(immediate = false) {
+    close(immediate = false, restoreFocus = true) {
         if (!this._isOpen) {
             if (immediate && this._backdrop) {
                 this._container?.remove_all_transitions();
+                this._resultList?.clear();
                 this._backdrop.hide();
             }
             return;
@@ -267,14 +402,19 @@ export class RunnerOverlay {
 
         this._isOpen = false;
 
+        this._searchController?.cancel();
+        this._resultList?.clear();
+
         const {wasRevoked} = this._releaseGrab();
 
         this._entry?.set_text('');
 
         const previousFocus = this._previousFocus;
         this._clearPreviousFocus();
-        if (!wasRevoked && previousFocus && previousFocus !== global.stage && previousFocus.mapped)
+        if (restoreFocus && !wasRevoked && previousFocus &&
+            previousFocus !== global.stage && previousFocus.mapped) {
             previousFocus.grab_key_focus();
+        }
 
         if (!this._container || !this._backdrop)
             return;
@@ -337,12 +477,22 @@ export class RunnerOverlay {
             this._entryKeyPressId = 0;
         }
 
+        if (this._entryTextChangedId && this._entry) {
+            this._entry.clutter_text.disconnect(this._entryTextChangedId);
+            this._entryTextChangedId = 0;
+        }
+
         if (this._stageSizeChangedId) {
             global.stage.disconnect(this._stageSizeChangedId);
             this._stageSizeChangedId = 0;
         }
 
         this._clearPreviousFocus();
+
+        if (this._resultList) {
+            this._resultList.destroy();
+            this._resultList = null;
+        }
 
         if (this._container)
             this._container.remove_all_transitions();
@@ -354,7 +504,9 @@ export class RunnerOverlay {
 
         this._container = null;
         this._entry = null;
+        this._searchController = null;
         this._positioner = null;
         this._settings = null;
+        this._lastGeom = null;
     }
 }

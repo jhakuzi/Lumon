@@ -1,6 +1,8 @@
 /* Lumon — Native GNOME Shell styling overrides.
  * Reuses active shell theme classes (.search-section-content, .search-entry,
- * .search-entry-icon) so colors, radii, borders, and fonts follow the active
+ * .search-entry-icon, .list-search-result, .list-search-result-content,
+ * .list-search-result-title, .list-search-result-description,
+ * .search-statustext) so colors, radii, borders, and fonts follow the active
  * theme (e.g. Yaru-dark) without hardcoding theme values.
  */
 
@@ -16,4 +18,56 @@
 .lumon-search-entry {
     margin: 0;
     width: auto;
+}
+
+.lumon-results-container {
+    margin-top: 8px;
+}
+
+.lumon-results-scroll {
+    padding: 0;
+    margin: 0;
+}
+
+.lumon-results-list {
+    spacing: 2px;
+    padding: 0;
+    margin: 0;
+}
+
+.lumon-result-row {
+    padding: 8px 10px;
+    margin: 0;
+    min-height: 48px;
+    text-align: left;
+}
+
+.lumon-result-content {
+    spacing: 12px;
+}
+
+.lumon-result-icon-bin {
+    width: 32px;
+    height: 32px;
+}
+
+.lumon-result-icon {
+    icon-size: 32px;
+}
+
+.lumon-result-text {
+    spacing: 2px;
+}
+
+.lumon-result-title {
+    font-weight: bold;
+    spacing: 0;
+}
+
+.lumon-result-description {
+    font-size: 0.9em;
+}
+
+.lumon-empty-label {
+    padding: 16px 8px;
 }
