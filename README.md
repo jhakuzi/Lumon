@@ -22,6 +22,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 ### Phase 2.1 — Visual & Motion Polish
 - Rounded-rectangle search entry (`9px` radius scoped strictly to `.lumon-container .lumon-search-entry` across normal, hover, focus, and insensitive states) matching GNOME Settings while preserving native Yaru-dark focus borders and colors.
 - Reserved scrollbar gutter (`padding-right: 14px` LTR / `padding-left: 14px` RTL) with `overlay_scrollbars: true` so the scrollbar never overlaps highlighted rows or shifts row alignment.
+- Interaction-driven native overlay scrollbar ([scrollbarController.js](src/search/scrollbarController.js)): hidden by default (`opacity: 0`) during opening, typing, provider updates, reconciliation, and height animations; fades in (`110ms`) on mouse wheel/touchpad scrolling, keyboard scrolling beyond the viewport, deliberate pointer proximity to the LTR/RTL gutter, or scrollbar dragging; fades out (`175ms`) after `800ms` of inactivity; respects `org.gnome.desktop.interface overlay-scrolling`.
 - Unclipped outer `box-shadow` with inner `ResultList` content clipping (`clip_to_allocation: true` only on `ResultList.actor`).
 - Removed excessive `vfade` edge fading and disabled `St.Button` hover tracking on result rows so exactly one row is highlighted at a time.
 - Smooth, interruptible native Clutter/St transitions respecting `enable-animations` and `slow_down_factor`:
@@ -92,6 +93,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
         ├── providerRegistry.js                           # Dynamic GNOME search provider registry
         ├── reconciler.js                                 # Pure key/reconcile/selection helpers
         ├── remoteSearchProvider.js                       # RemoteSearchProvider wrapper & timeouts
+        ├── scrollbarController.js                        # Interaction-driven scrollbar visibility
         └── searchController.js                           # Progressive async search coordinator
 ```
 

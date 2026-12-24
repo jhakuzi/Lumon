@@ -3,6 +3,10 @@ import GLib from 'gi://GLib';
 import {executeActivation} from '../src/search/activation.js';
 import {PresentationController} from '../src/search/presentationController.js';
 import {
+    SCROLLBAR_INACTIVITY_MS,
+    ScrollbarVisibilityController,
+} from '../src/search/scrollbarController.js';
+import {
     dedupeItemsByKey,
     makeResultKey,
     planReconciliation,
@@ -1062,6 +1066,134 @@ async function main() {
         await delay(90);
         assertEqual(events.length, 1, 'cancelled slow remote must not emit after activation');
         controller.destroy();
+    });
+
+    await runTest('ScrollbarVisibilityController stays hidden until user scrolls and auto-hides after inactivity', () => {
+        const clock = makeFakeClock();
+        const events = [];
+        const sc = new ScrollbarVisibilityController({
+            inactivityDelayMs: SCROLLBAR_INACTIVITY_MS,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onVisibilityChange: evt => events.push(evt),
+        });
+
+        // Initially hidden; becoming scrollable (provider/layout updates) must NOT reveal it.
+        assertEqual(sc.visible, false, 'initially hidden');
+        sc.setScrollable(true);
+        sc.setScrollable(true);
+        assertEqual(sc.visible, false, 'layout/provider updates must not reveal scrollbar');
+        assertEqual(events.length, 0);
+
+        // User scrolls -> reveals with fade-in.
+        sc.onUserScroll();
+        assertEqual(sc.visible, true);
+        assertEqual(events[events.length - 1], {visible: true, animate: true});
+
+        // Repeated scroll after 500ms extends the 800ms deadline.
+        clock.advanceBy(500);
+        sc.onUserScroll();
+        clock.advanceBy(500);
+        assertEqual(sc.visible, true, 'repeated scrolling must extend visibility');
+
+        // Remaining 300ms passes -> auto-hides with fade-out.
+        clock.advanceBy(300);
+        assertEqual(sc.visible, false, 'inactivity must hide scrollbar');
+        assertEqual(events[events.length - 1], {visible: false, animate: true});
+
+        // Scrolling again restores visibility.
+        sc.onUserScroll();
+        assertEqual(sc.visible, true, 'scrolling after hide must restore visibility');
+        assertEqual(clock.pendingCount(), 1, 'only one hide timer should be active');
+        sc.destroy();
+    });
+
+    await runTest('ScrollbarVisibilityController handles pointer gutter, dragging, non-scrollable, and new queries', () => {
+        const clock = makeFakeClock();
+        const events = [];
+        const sc = new ScrollbarVisibilityController({
+            inactivityDelayMs: SCROLLBAR_INACTIVITY_MS,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onVisibilityChange: evt => events.push(evt),
+        });
+
+        sc.setScrollable(true);
+
+        // Pointer enters gutter -> stays visible indefinitely while hovered.
+        sc.onPointerEnterZone();
+        clock.advanceBy(2000);
+        assertEqual(sc.visible, true, 'pointer in gutter keeps scrollbar visible');
+
+        // New query while pointer is in gutter must keep scrollbar visible.
+        sc.onNewQuery();
+        assertEqual(sc.visible, true, 'new query must not hide hovered scrollbar');
+
+        // Active drag keeps scrollbar visible even after pointer leaves gutter.
+        sc.onDragStart();
+        sc.onPointerLeaveZone();
+        clock.advanceBy(2000);
+        assertEqual(sc.visible, true, 'dragging prevents hiding');
+
+        // Drag ends without pointer in zone -> hides after inactivity.
+        sc.onDragEnd();
+        clock.advanceBy(SCROLLBAR_INACTIVITY_MS);
+        assertEqual(sc.visible, false, 'hides after drag ends and inactivity expires');
+
+        // New query dismisses scrolling-triggered visibility immediately.
+        sc.onUserScroll();
+        assertEqual(sc.visible, true);
+        sc.onNewQuery();
+        assertEqual(sc.visible, false, 'new query dismisses scroll-triggered scrollbar');
+        assertEqual(clock.pendingCount(), 0, 'hide timer cancelled on new query');
+
+        // Non-scrollable content hides immediately without animation.
+        sc.onUserScroll();
+        sc.setScrollable(false);
+        assertEqual(sc.visible, false);
+        assertEqual(events[events.length - 1], {visible: false, animate: false});
+        sc.destroy();
+    });
+
+    await runTest('ScrollbarVisibilityController respects alwaysVisible and cleans up on reset/destroy', () => {
+        const clock = makeFakeClock();
+        const events = [];
+        const sc = new ScrollbarVisibilityController({
+            inactivityDelayMs: SCROLLBAR_INACTIVITY_MS,
+            alwaysVisible: false,
+            scheduleTimeout: clock.scheduleTimeout,
+            clearTimeout: clock.clearTimeout,
+            onVisibilityChange: evt => events.push(evt),
+        });
+
+        // Respects overlay-scrolling = false (alwaysVisible = true).
+        sc.setScrollable(true);
+        sc.setAlwaysVisible(true);
+        assertEqual(sc.visible, true, 'alwaysVisible reveals scrollable bar immediately');
+        clock.advanceBy(2000);
+        assertEqual(sc.visible, true, 'alwaysVisible never auto-hides');
+        sc.onNewQuery();
+        assertEqual(sc.visible, true, 'new query does not hide alwaysVisible bar');
+
+        // Turning alwaysVisible back off schedules hide.
+        sc.setAlwaysVisible(false);
+        clock.advanceBy(SCROLLBAR_INACTIVITY_MS);
+        assertEqual(sc.visible, false);
+
+        // Reset cancels pending timer and forces hidden immediately.
+        sc.onUserScroll();
+        sc.reset();
+        assertEqual(sc.visible, false);
+        assertEqual(events[events.length - 1], {visible: false, animate: false});
+        assertEqual(clock.pendingCount(), 0);
+
+        // Destroy cancels pending timer and emits nothing further.
+        sc.setScrollable(true);
+        sc.onUserScroll();
+        const countBeforeDestroy = events.length;
+        sc.destroy();
+        clock.advanceBy(2000);
+        assertEqual(events.length, countBeforeDestroy, 'destroyed controller must not emit');
     });
 }
 

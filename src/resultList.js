@@ -1,12 +1,21 @@
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {dedupeItemsByKey, resolveSelection} from './search/reconciler.js';
+import {
+    SCROLLBAR_FADE_IN_MS,
+    SCROLLBAR_FADE_OUT_MS,
+    ScrollbarVisibilityController,
+} from './search/scrollbarController.js';
 
 const ICON_SIZE = 32;
 const MAX_VISIBLE_RESULTS = 8;
 const POINTER_MOVE_THRESHOLD_PX = 1;
+const SCROLLBAR_GUTTER_WIDTH_PX = 18;
+const INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
+const OVERLAY_SCROLLING_KEY = 'overlay-scrolling';
 const EXPAND_DURATION_MS = 155;
 const CONTRACT_DURATION_MS = 135;
 const SCROLL_DURATION_MS = 120;
@@ -40,6 +49,17 @@ export class ResultList {
         this._targetHeight = 0;
         this._isClearing = false;
         this._scrollTargetValue = null;
+        this._lastScrollPointerX = null;
+        this._lastScrollPointerY = null;
+        this._targetScrollbarOpacity = 0;
+        this._vscroll = null;
+        this._vscrollDragStartId = 0;
+        this._vscrollDragStopId = 0;
+        this._vscrollNotifyVisibleId = 0;
+        this._scrollMotionId = 0;
+        this._scrollLeaveId = 0;
+        this._interfaceSettings = null;
+        this._overlayScrollingChangedId = 0;
 
         this.actor = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
@@ -69,8 +89,11 @@ export class ResultList {
 
         this._scrollEventId = this._scrollView.connect('scroll-event', () => {
             this._cancelScrollTransition();
+            this._scrollbarController?.onUserScroll();
             return Clutter.EVENT_PROPAGATE;
         });
+
+        this._initScrollbarController();
 
         this._statusLabel = new St.Label({
             text: 'No results',
@@ -81,6 +104,131 @@ export class ResultList {
 
         this.actor.add_child(this._scrollView);
         this.actor.add_child(this._statusLabel);
+    }
+
+    _initScrollbarController() {
+        let overlayScrolling = true;
+        try {
+            this._interfaceSettings = new Gio.Settings({schema_id: INTERFACE_SCHEMA});
+            overlayScrolling = this._interfaceSettings.get_boolean(OVERLAY_SCROLLING_KEY);
+            this._overlayScrollingChangedId = this._interfaceSettings.connect(
+                `changed::${OVERLAY_SCROLLING_KEY}`,
+                () => {
+                    const enabled = this._interfaceSettings.get_boolean(OVERLAY_SCROLLING_KEY);
+                    this._scrollbarController?.setAlwaysVisible(!enabled);
+                },
+            );
+        } catch {
+            this._interfaceSettings = null;
+        }
+
+        this._scrollbarController = new ScrollbarVisibilityController({
+            alwaysVisible: !overlayScrolling,
+            onVisibilityChange: ({visible, animate}) => {
+                this._applyScrollbarVisibility(visible, animate);
+            },
+        });
+
+        this._vscroll = this._scrollView.get_children().find(
+            child => child instanceof St.ScrollBar &&
+                child.orientation === Clutter.Orientation.VERTICAL,
+        ) ?? null;
+
+        if (this._vscroll) {
+            this._vscroll.set_opacity(0);
+            this._vscrollDragStartId = this._vscroll.connect('scroll-start', () => {
+                this._scrollbarController?.onDragStart();
+            });
+            this._vscrollDragStopId = this._vscroll.connect('scroll-stop', () => {
+                this._scrollbarController?.onDragEnd();
+            });
+        }
+
+        this._vscrollNotifyVisibleId = this._scrollView.connect(
+            'notify::vscrollbar-visible',
+            () => {
+                this._scrollbarController?.setScrollable(this._scrollView.vscrollbar_visible);
+            },
+        );
+
+        this._scrollMotionId = this._scrollView.connect(
+            'motion-event',
+            (_actor, event) => this._onScrollViewMotion(event),
+        );
+
+        this._scrollLeaveId = this._scrollView.connect('leave-event', () => {
+            this._lastScrollPointerX = null;
+            this._lastScrollPointerY = null;
+            this._scrollbarController?.onPointerLeaveZone();
+            return Clutter.EVENT_PROPAGATE;
+        });
+
+        this._scrollbarController.setScrollable(this._scrollView.vscrollbar_visible);
+    }
+
+    _onScrollViewMotion(event) {
+        if (!this._scrollView || !this._scrollbarController)
+            return Clutter.EVENT_PROPAGATE;
+
+        const [stageX, stageY] = event.get_coords();
+        const moved = this._lastScrollPointerX !== null &&
+            this._lastScrollPointerY !== null &&
+            (Math.abs(stageX - this._lastScrollPointerX) > POINTER_MOVE_THRESHOLD_PX ||
+                Math.abs(stageY - this._lastScrollPointerY) > POINTER_MOVE_THRESHOLD_PX);
+
+        this._lastScrollPointerX = stageX;
+        this._lastScrollPointerY = stageY;
+
+        if (!moved)
+            return Clutter.EVENT_PROPAGATE;
+
+        const [ok, localX] = this._scrollView.transform_stage_point(stageX, stageY);
+        if (!ok)
+            return Clutter.EVENT_PROPAGATE;
+
+        const scaleFactor = St.ThemeContext.get_for_stage(global.stage).scale_factor || 1;
+        const gutterWidth = SCROLLBAR_GUTTER_WIDTH_PX * scaleFactor;
+        const isRtl = this._scrollView.get_text_direction() === Clutter.TextDirection.RTL;
+        const inZone = isRtl
+            ? localX <= gutterWidth
+            : localX >= Math.max(0, this._scrollView.width - gutterWidth);
+
+        if (inZone)
+            this._scrollbarController.onPointerEnterZone();
+        else
+            this._scrollbarController.onPointerLeaveZone();
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _applyScrollbarVisibility(visible, animate) {
+        if (!this._vscroll)
+            return;
+
+        const targetOpacity = visible ? 255 : 0;
+        const activeTransition = typeof this._vscroll.get_transition === 'function'
+            ? this._vscroll.get_transition('opacity')
+            : null;
+
+        if (targetOpacity === this._targetScrollbarOpacity &&
+            (activeTransition || Math.abs(this._vscroll.opacity - targetOpacity) < 1)) {
+            return;
+        }
+
+        this._vscroll.remove_transition('opacity');
+        this._targetScrollbarOpacity = targetOpacity;
+
+        if (!animate || !St.Settings.get().enable_animations ||
+            Math.abs(this._vscroll.opacity - targetOpacity) < 1) {
+            this._vscroll.set_opacity(targetOpacity);
+            return;
+        }
+
+        this._vscroll.ease({
+            opacity: targetOpacity,
+            duration: visible ? SCROLLBAR_FADE_IN_MS : SCROLLBAR_FADE_OUT_MS,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+        });
     }
 
     get hasResults() {
@@ -162,7 +310,11 @@ export class ResultList {
 
         this._mode = mode;
 
+        if (isNewQuery)
+            this._scrollbarController?.onNewQuery();
+
         if (mode === 'idle') {
+            this._scrollbarController?.setScrollable(false);
             this.clear({animate: this.actor.visible});
             return;
         }
@@ -171,6 +323,7 @@ export class ResultList {
             this._cancelClearing();
 
         if (mode === 'pending' || mode === 'no-results') {
+            this._scrollbarController?.setScrollable(false);
             this._showStatus(statusText || (mode === 'pending' ? 'Searching…' : 'No results'));
             return;
         }
@@ -573,6 +726,8 @@ export class ResultList {
             return;
         }
 
+        this._scrollbarController?.onUserScroll();
+
         if (St.Settings.get().enable_animations && typeof vadjustment.ease === 'function') {
             vadjustment.remove_transition('value');
             this._scrollTargetValue = targetValue;
@@ -747,6 +902,7 @@ export class ResultList {
         this._targetHeight = 0;
 
         this._cancelScrollTransition();
+        this._scrollbarController?.reset();
         this._destroyExitingRows();
         this._clearLogicalSelection();
         this._destroyAllRows();
@@ -771,6 +927,7 @@ export class ResultList {
             return;
 
         this._cancelScrollTransition();
+        this._scrollbarController?.reset();
         this._mode = 'idle';
 
         const animGen = ++this._heightAnimGen;
@@ -807,9 +964,50 @@ export class ResultList {
     }
 
     destroy() {
+        if (this._overlayScrollingChangedId && this._interfaceSettings) {
+            this._interfaceSettings.disconnect(this._overlayScrollingChangedId);
+            this._overlayScrollingChangedId = 0;
+        }
+        this._interfaceSettings = null;
+
+        if (this._vscrollDragStartId && this._vscroll) {
+            this._vscroll.disconnect(this._vscrollDragStartId);
+            this._vscrollDragStartId = 0;
+        }
+
+        if (this._vscrollDragStopId && this._vscroll) {
+            this._vscroll.disconnect(this._vscrollDragStopId);
+            this._vscrollDragStopId = 0;
+        }
+
+        if (this._vscroll) {
+            this._vscroll.remove_transition('opacity');
+            this._vscroll = null;
+        }
+
+        if (this._vscrollNotifyVisibleId && this._scrollView) {
+            this._scrollView.disconnect(this._vscrollNotifyVisibleId);
+            this._vscrollNotifyVisibleId = 0;
+        }
+
+        if (this._scrollMotionId && this._scrollView) {
+            this._scrollView.disconnect(this._scrollMotionId);
+            this._scrollMotionId = 0;
+        }
+
+        if (this._scrollLeaveId && this._scrollView) {
+            this._scrollView.disconnect(this._scrollLeaveId);
+            this._scrollLeaveId = 0;
+        }
+
         if (this._scrollEventId && this._scrollView) {
             this._scrollView.disconnect(this._scrollEventId);
             this._scrollEventId = 0;
+        }
+
+        if (this._scrollbarController) {
+            this._scrollbarController.destroy();
+            this._scrollbarController = null;
         }
 
         this._cancelScrollTransition();
