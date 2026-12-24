@@ -22,13 +22,22 @@ function createShortcutLabel(accelerator, disabledText) {
 }
 
 function bindIntSpinRow(settings, key, row, signalCleanups) {
+    let syncing = false;
     const syncFromSettings = () => {
         const value = settings.get_int(key);
-        if (Math.round(row.get_value()) !== value)
-            row.set_value(value);
+        if (Math.round(row.get_value()) !== value) {
+            syncing = true;
+            try {
+                row.set_value(value);
+            } finally {
+                syncing = false;
+            }
+        }
     };
 
     const rowChangedId = row.connect('notify::value', () => {
+        if (syncing)
+            return;
         const value = Math.round(row.get_value());
         if (settings.get_int(key) !== value)
             settings.set_int(key, value);
@@ -133,13 +142,12 @@ export function createGeneralPage({settings, window, gettext: _}) {
         title: _('Appearance'),
     });
 
-    const currentWidth = settings.get_int('width');
     const widthAdjustment = new Gtk.Adjustment({
-        lower: Math.min(400, currentWidth),
-        upper: Math.max(1200, currentWidth),
+        lower: 320,
+        upper: 1600,
         step_increment: 10,
         page_increment: 50,
-        value: currentWidth,
+        value: settings.get_int('width'),
     });
 
     const widthRow = new Adw.SpinRow({

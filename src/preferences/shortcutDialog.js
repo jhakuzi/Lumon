@@ -1,4 +1,5 @@
 import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
 import Gtk from 'gi://Gtk';
 
 import {
@@ -99,7 +100,12 @@ export function presentShortcutDialog({
     toolbarView.set_content(contentBox);
     dialog.set_child(toolbarView);
 
-    const setFeedback = (message, isError = false) => {
+    const announce = message => {
+        if (typeof dialog.announce === 'function')
+            dialog.announce(message, Gtk.AccessibleAnnouncementPriority.MEDIUM);
+    };
+
+    const setFeedback = (message, isError = false, shouldAnnounce = true) => {
         feedbackLabel.set_label(message);
         if (isError) {
             feedbackLabel.remove_css_class('dim-label');
@@ -108,6 +114,16 @@ export function presentShortcutDialog({
             feedbackLabel.remove_css_class('error');
             feedbackLabel.add_css_class('dim-label');
         }
+        if (shouldAnnounce && message)
+            announce(message);
+    };
+
+    const confirmPending = () => {
+        if (!pendingAccelerator)
+            return;
+
+        settings.set_strv(key, [pendingAccelerator]);
+        dialog.close();
     };
 
     const keyController = new Gtk.EventControllerKey({
@@ -118,12 +134,47 @@ export function presentShortcutDialog({
         'key-pressed',
         (_controller, keyval, _keycode, state) => {
             const mods = state & Gtk.accelerator_get_default_mod_mask();
-            const accelerator = Gtk.accelerator_name(keyval, mods);
-            const isValidAccel = Gtk.accelerator_valid(keyval, mods);
+
+            // Allow unmodified Escape to cancel and close immediately.
+            if (keyval === Gdk.KEY_Escape && mods === 0) {
+                dialog.close();
+                return true;
+            }
+
+            // Allow Tab / Shift+Tab without primary modifiers to move focus
+            // between the Cancel and Set buttons.
+            const isTabKey = keyval === Gdk.KEY_Tab || keyval === Gdk.KEY_ISO_Left_Tab;
+            if (isTabKey && (mods === 0 || mods === Gdk.ModifierType.SHIFT_MASK))
+                return false;
+
+            // Allow Enter / Space to activate a focused button, or Enter to
+            // confirm an already recorded shortcut.
+            const isEnterKey = keyval === Gdk.KEY_Return ||
+                keyval === Gdk.KEY_KP_Enter ||
+                keyval === Gdk.KEY_ISO_Enter;
+            if (mods === 0 && (isEnterKey || keyval === Gdk.KEY_space)) {
+                if (cancelButton.has_focus || setButton.has_focus)
+                    return false;
+                if (isEnterKey && pendingAccelerator !== null) {
+                    confirmPending();
+                    return true;
+                }
+            }
+
+            // Normalize Shift+Tab (reported as ISO_Left_Tab under GTK/XKB).
+            let accelKeyval = keyval;
+            let accelMods = mods;
+            if (accelKeyval === Gdk.KEY_ISO_Left_Tab) {
+                accelKeyval = Gdk.KEY_Tab;
+                accelMods |= Gdk.ModifierType.SHIFT_MASK;
+            }
+
+            const accelerator = Gtk.accelerator_name(accelKeyval, accelMods);
+            const isValidAccel = Gtk.accelerator_valid(accelKeyval, accelMods);
 
             const result = validateShortcutInput({
-                keyval,
-                modifiers: mods,
+                keyval: accelKeyval,
+                modifiers: accelMods,
                 accelerator,
                 isValidAccel,
             });
@@ -134,12 +185,18 @@ export function presentShortcutDialog({
             }
 
             if (!result.valid) {
+                if (result.reason === 'modifier-only') {
+                    // Preserve any already recorded shortcut while the user
+                    // starts holding a modifier for a new chord (e.g. Shift).
+                    if (pendingAccelerator === null)
+                        setFeedback(_('Include a non-modifier key.'), false, false);
+                    return true;
+                }
+
                 pendingAccelerator = null;
                 setButton.set_sensitive(false);
 
-                if (result.reason === 'modifier-only')
-                    setFeedback(_('Include a non-modifier key.'), false);
-                else if (result.reason === 'needs-modifier')
+                if (result.reason === 'needs-modifier')
                     setFeedback(_('Use a modifier key (Super, Ctrl, or Alt) or a function key.'), true);
                 else
                     setFeedback(_('That shortcut cannot be used. Try another combination.'), true);
@@ -165,7 +222,7 @@ export function presentShortcutDialog({
             setFeedback(
                 currentShortcuts.length > 1
                     ? _('Saving will replace multiple configured shortcuts.')
-                    : _('Press Set to save this shortcut.'),
+                    : _('Press Enter or Set to save this shortcut.'),
                 false,
             );
             return true;
@@ -177,13 +234,7 @@ export function presentShortcutDialog({
         dialog.close();
     });
 
-    const setClickedId = setButton.connect('clicked', () => {
-        if (!pendingAccelerator)
-            return;
-
-        settings.set_strv(key, [pendingAccelerator]);
-        dialog.close();
-    });
+    const setClickedId = setButton.connect('clicked', confirmPending);
 
     const closedId = dialog.connect('closed', () => {
         keyController.disconnect(keyPressedId);

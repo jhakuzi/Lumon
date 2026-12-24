@@ -92,13 +92,22 @@ function enumerateConnectedMonitors() {
 }
 
 function bindIntSpinRow(settings, key, row, signalCleanups) {
+    let syncing = false;
     const syncFromSettings = () => {
         const value = settings.get_int(key);
-        if (Math.round(row.get_value()) !== value)
-            row.set_value(value);
+        if (Math.round(row.get_value()) !== value) {
+            syncing = true;
+            try {
+                row.set_value(value);
+            } finally {
+                syncing = false;
+            }
+        }
     };
 
     const rowChangedId = row.connect('notify::value', () => {
+        if (syncing)
+            return;
         const value = Math.round(row.get_value());
         if (settings.get_int(key) !== value)
             settings.set_int(key, value);
@@ -398,13 +407,13 @@ export function createPositionPage({
     anchorRow.set_child(anchorOuter);
     positionGroup.add(anchorRow);
 
-    const currentEdgeMargin = settings.get_int('top-margin-percent');
+    let syncingEdge = false;
     const edgeAdjustment = new Gtk.Adjustment({
         lower: 0,
-        upper: Math.max(40, currentEdgeMargin),
+        upper: 80,
         step_increment: 1,
         page_increment: 5,
-        value: currentEdgeMargin,
+        value: settings.get_int('top-margin-percent'),
     });
 
     const edgeDistanceRow = new Adw.SpinRow({
@@ -427,23 +436,30 @@ export function createPositionPage({
         return [1, val];
     });
     const edgeValueChangedId = edgeDistanceRow.connect('notify::value', () => {
+        if (syncingEdge)
+            return;
         const value = Math.round(edgeDistanceRow.get_value());
-        if (settings.get_int('top-margin-percent') !== value) {
-            const preset = settings.get_string('position-preset');
-            if (preset === 'custom') {
-                runBatchedSettings(settings, target => {
-                    target.set_string('position-preset', 'top-center');
-                    target.set_int('top-margin-percent', value);
-                });
-            } else {
-                settings.set_int('top-margin-percent', value);
-            }
+        if (settings.get_string('position-preset') === 'custom') {
+            runBatchedSettings(settings, target => {
+                target.set_string('position-preset', 'top-center');
+                target.set_int('top-margin-percent', value);
+            });
+        } else if (settings.get_int('top-margin-percent') !== value) {
+            settings.set_int('top-margin-percent', value);
         }
     });
     const edgeSettingsChangedId = settings.connect('changed::top-margin-percent', () => {
+        if (settings.get_string('position-preset') === 'custom')
+            return;
         const value = settings.get_int('top-margin-percent');
-        if (Math.round(edgeDistanceRow.get_value()) !== value)
-            edgeDistanceRow.set_value(value);
+        if (Math.round(edgeDistanceRow.get_value()) !== value) {
+            syncingEdge = true;
+            try {
+                edgeDistanceRow.set_value(value);
+            } finally {
+                syncingEdge = false;
+            }
+        }
     });
     signalCleanups.push(() => {
         edgeDistanceRow.disconnect(edgeOutputId);

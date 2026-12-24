@@ -1,8 +1,10 @@
 import Gio from 'gi://Gio';
 
 const KEY_ESCAPE = 0xff1b;
+const KEY_TAB = 0xff09;
+const KEY_ISO_LEFT_TAB = 0xfe20;
 const KEY_F1 = 0xffbe;
-const KEY_F12 = 0xffc9;
+const KEY_F24 = 0xffd5;
 
 const MOD_CONTROL = 1 << 2;
 const MOD_ALT = 1 << 3;
@@ -23,18 +25,6 @@ const MODIFIER_KEYVALS = new Set([
     0xff14,         // Scroll_Lock
     0xfe03,         // ISO_Level3_Shift
     0xfe11,         // ISO_Level5_Shift
-]);
-
-const DISALLOWED_BARE_KEYS = new Set([
-    KEY_ESCAPE,
-    0xff0d, // Return
-    0xff8d, // KP_Enter
-    0xfe08, // ISO_Enter
-    0xff09, // Tab
-    0xfe20, // ISO_Left_Tab
-    0xff08, // BackSpace
-    0xffff, // Delete
-    0x0020, // space
 ]);
 
 const CANONICAL_MODIFIER_ORDER = [
@@ -59,7 +49,7 @@ export function isModifierKeyval(keyval) {
 }
 
 export function isFunctionKeyval(keyval) {
-    return keyval >= KEY_F1 && keyval <= KEY_F12;
+    return keyval >= KEY_F1 && keyval <= KEY_F24;
 }
 
 /**
@@ -131,10 +121,8 @@ export function validateShortcutInput({keyval, modifiers = 0, accelerator = '', 
     if (!hasPrimaryMod && !isFuncKey)
         return {valid: false, reason: 'needs-modifier'};
 
-    if (!hasPrimaryMod && DISALLOWED_BARE_KEYS.has(keyval))
-        return {valid: false, reason: 'invalid'};
-
-    if (!accelerator || !isValidAccel)
+    const isModifiedTab = hasPrimaryMod && (keyval === KEY_TAB || keyval === KEY_ISO_LEFT_TAB);
+    if (!accelerator || (!isValidAccel && !isModifiedTab))
         return {valid: false, reason: 'invalid'};
 
     return {valid: true, accelerator};

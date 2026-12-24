@@ -19,13 +19,22 @@ import {
 import {createProviderRow} from './providerRow.js';
 
 function bindIntSpinRow(settings, key, row, signalCleanups) {
+    let syncing = false;
     const syncFromSettings = () => {
         const value = settings.get_int(key);
-        if (Math.round(row.get_value()) !== value)
-            row.set_value(value);
+        if (Math.round(row.get_value()) !== value) {
+            syncing = true;
+            try {
+                row.set_value(value);
+            } finally {
+                syncing = false;
+            }
+        }
     };
 
     const rowChangedId = row.connect('notify::value', () => {
+        if (syncing)
+            return;
         const value = Math.round(row.get_value());
         if (settings.get_int(key) !== value)
             settings.set_int(key, value);
