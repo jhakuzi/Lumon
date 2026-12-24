@@ -12,6 +12,7 @@ import {
     isPositionDefault,
     normalizeAnchor,
     resetPositionSettings,
+    runBatchedSettings,
 } from '../positionMath.js';
 import {presentPositionPreviewDialog} from './positionPreviewDialog.js';
 
@@ -247,13 +248,13 @@ export function createPositionPage({
         if (!entry)
             return;
 
-        settings.delay();
-        settings.set_string('monitor-mode', entry.mode);
-        if (entry.mode === 'connector')
-            settings.set_string('monitor-connector', entry.connector);
-        else if (entry.mode === 'index')
-            settings.set_int('monitor-index', Math.max(0, entry.index));
-        settings.apply();
+        runBatchedSettings(settings, target => {
+            target.set_string('monitor-mode', entry.mode);
+            if (entry.mode === 'connector')
+                target.set_string('monitor-connector', entry.connector);
+            else if (entry.mode === 'index')
+                target.set_int('monitor-index', Math.max(0, entry.index));
+        });
     });
     signalCleanups.push(() => monitorRow.disconnect(monitorSelectedId));
 
@@ -430,10 +431,10 @@ export function createPositionPage({
         if (settings.get_int('top-margin-percent') !== value) {
             const preset = settings.get_string('position-preset');
             if (preset === 'custom') {
-                settings.delay();
-                settings.set_string('position-preset', 'top-center');
-                settings.set_int('top-margin-percent', value);
-                settings.apply();
+                runBatchedSettings(settings, target => {
+                    target.set_string('position-preset', 'top-center');
+                    target.set_int('top-margin-percent', value);
+                });
             } else {
                 settings.set_int('top-margin-percent', value);
             }

@@ -392,8 +392,45 @@ export function computeAnchorGeometry({
 }
 
 /**
+ * Executes a batch of GSettings mutations using a temporary cloned settings
+ * instance so the caller's shared Gio.Settings instance is never permanently
+ * switched into delayed-apply mode (`Gio.Settings.delay()` cannot be undone
+ * by `apply()`).
+ *
+ * @param {object} settings Shared Gio.Settings instance.
+ * @param {Function} mutate Callback receiving the target settings instance.
+ */
+export function runBatchedSettings(settings, mutate) {
+    if (!settings || typeof mutate !== 'function')
+        return;
+
+    const canClone =
+        typeof settings.constructor?.new_full === 'function' &&
+        settings.settings_schema &&
+        settings.backend;
+
+    if (!canClone) {
+        mutate(settings);
+        return;
+    }
+
+    const batch = settings.constructor.new_full(
+        settings.settings_schema,
+        settings.backend,
+        settings.path ?? null,
+    );
+    batch.delay();
+    try {
+        mutate(batch);
+    } finally {
+        batch.apply();
+    }
+}
+
+/**
  * Resets only positioning-related GSettings keys using schema defaults,
- * batching updates with delay()/apply() to minimize intermediate relayouts.
+ * batching updates through a temporary settings instance so the shared
+ * preferences instance remains in immediate-apply mode.
  *
  * @param {object} settings Gio.Settings instance.
  */
@@ -401,17 +438,10 @@ export function resetPositionSettings(settings) {
     if (!settings)
         return;
 
-    const canBatch = typeof settings.delay === 'function' &&
-        typeof settings.apply === 'function';
-
-    if (canBatch)
-        settings.delay();
-
-    for (const key of POSITION_SETTING_KEYS)
-        settings.reset(key);
-
-    if (canBatch)
-        settings.apply();
+    runBatchedSettings(settings, target => {
+        for (const key of POSITION_SETTING_KEYS)
+            target.reset(key);
+    });
 }
 
 /**

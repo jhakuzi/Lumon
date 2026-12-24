@@ -27,6 +27,7 @@ import {
     normalizeAnchor,
     resetPositionSettings,
     resolveTargetMonitor,
+    runBatchedSettings,
 } from '../src/positionMath.js';
 import {
     DEFAULT_MAX_VISIBLE_RESULTS,
@@ -2048,6 +2049,78 @@ async function main() {
         assertEqual(settings.get_strv('provider-order'), []);
         assertEqual(settings.get_int('max-results-per-provider'), 5);
         assertEqual(settings.get_boolean('enable-search-prefixes'), false);
+    });
+
+    await runTest('resets and batched writes never leave shared Gio.Settings in delayed-apply mode', () => {
+        const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
+        const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            Gio.SettingsSchemaSource.get_default(),
+            false,
+        );
+        const schema = schemaSource.lookup('org.gnome.shell.extensions.lumon', false);
+        const backend = Gio.memory_settings_backend_new();
+        const shared = Gio.Settings.new_full(schema, backend, null);
+        const observer = Gio.Settings.new_full(schema, backend, null);
+
+        const observedChanges = [];
+        const obsIds = [
+            observer.connect('changed::width', () => observedChanges.push(['width', observer.get_int('width')])),
+            observer.connect('changed::position-preset', () => observedChanges.push(['position-preset', observer.get_string('position-preset')])),
+            observer.connect('changed::offset-x', () => observedChanges.push(['offset-x', observer.get_int('offset-x')])),
+            observer.connect('changed::enable-search-prefixes', () => observedChanges.push(['enable-search-prefixes', observer.get_boolean('enable-search-prefixes')])),
+        ];
+
+        try {
+            // 1. runBatchedSettings (used by positionPage multi-key writes)
+            runBatchedSettings(shared, target => {
+                target.set_string('position-preset', 'bottom-left');
+                target.set_int('offset-x', 25);
+            });
+            assertEqual(shared.delay_apply, false, 'shared settings must stay immediate after runBatchedSettings');
+            assertEqual(shared.get_has_unapplied(), false);
+            assertEqual(observer.get_string('position-preset'), 'bottom-left');
+            assertEqual(observer.get_int('offset-x'), 25);
+
+            // 2. resetPositionSettings leaves unrelated settings intact and shared immediate
+            shared.set_int('width', 780);
+            resetPositionSettings(shared);
+            assertEqual(shared.delay_apply, false, 'shared settings must stay immediate after resetPositionSettings');
+            assertEqual(shared.get_has_unapplied(), false);
+            assertEqual(observer.get_string('position-preset'), 'top-center');
+            assertEqual(observer.get_int('offset-x'), 0);
+            assertEqual(observer.get_int('width'), 780, 'resetPositionSettings must preserve unrelated width');
+
+            // Subsequent write on shared propagates immediately to observer
+            shared.set_int('offset-x', 42);
+            assertEqual(shared.get_has_unapplied(), false);
+            assertEqual(observer.get_int('offset-x'), 42, 'post-resetPositionSettings write must propagate immediately');
+
+            // 3. resetAllLumonSettings resets all keys and leaves shared immediate
+            shared.set_boolean('enable-search-prefixes', true);
+            resetAllLumonSettings(shared);
+            assertEqual(shared.delay_apply, false, 'shared settings must stay immediate after resetAllLumonSettings');
+            assertEqual(shared.get_has_unapplied(), false);
+            assertEqual(observer.get_int('width'), 640);
+            assertEqual(observer.get_int('offset-x'), 0);
+            assertEqual(observer.get_boolean('enable-search-prefixes'), false);
+
+            // Subsequent write on shared propagates immediately to observer
+            observedChanges.length = 0;
+            shared.set_int('width', 900);
+            shared.set_boolean('enable-search-prefixes', true);
+            assertEqual(shared.delay_apply, false);
+            assertEqual(shared.get_has_unapplied(), false);
+            assertEqual(observer.get_int('width'), 900, 'post-resetAllLumonSettings write must propagate immediately');
+            assertEqual(observer.get_boolean('enable-search-prefixes'), true);
+            assertEqual(observedChanges, [
+                ['width', 900],
+                ['enable-search-prefixes', true],
+            ], 'observer must receive immediate changed signals');
+        } finally {
+            for (const id of obsIds)
+                observer.disconnect(id);
+        }
     });
 }
 

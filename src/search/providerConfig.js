@@ -221,8 +221,9 @@ export function toggleDisabledProvider(disabledProviders, providerId, shouldEnab
  * Resets every key in Lumon's own GSettings schema to its schema default
  * without touching GNOME search settings or any other schema.
  *
- * Always calls apply() in a finally block so shared Gio.Settings instances are
- * never left stuck in delayed-apply mode.
+ * Uses a temporary cloned Gio.Settings instance sharing schema, backend, and
+ * path so `delay()` never permanently puts the caller's shared instance into
+ * delayed-apply mode (`apply()` commits writes but does not undo `delay()`).
  *
  * @param {object} settings Gio.Settings instance for Lumon's schema.
  * @returns {string[]} Keys that were reset.
@@ -232,18 +233,28 @@ export function resetAllLumonSettings(settings) {
         return [];
 
     const keys = settings.settings_schema?.list_keys?.() ?? [];
-    const canBatch = typeof settings.delay === 'function' &&
-        typeof settings.apply === 'function';
+    const canClone =
+        typeof settings.constructor?.new_full === 'function' &&
+        settings.settings_schema &&
+        settings.backend;
 
-    if (canBatch)
-        settings.delay();
-
-    try {
+    if (!canClone) {
         for (const key of keys)
             settings.reset(key);
+        return keys;
+    }
+
+    const batch = settings.constructor.new_full(
+        settings.settings_schema,
+        settings.backend,
+        settings.path ?? null,
+    );
+    batch.delay();
+    try {
+        for (const key of keys)
+            batch.reset(key);
     } finally {
-        if (canBatch)
-            settings.apply();
+        batch.apply();
     }
 
     return keys;
