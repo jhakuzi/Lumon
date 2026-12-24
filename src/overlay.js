@@ -67,6 +67,8 @@ export class RunnerOverlay {
         this._expandDirection = 'down';
         this._activating = false;
         this._settingSignalIds = [];
+        this._shellSettings = null;
+        this._highContrastChangedId = 0;
         this._backdrop = null;
         this._anchorBox = null;
         this._container = null;
@@ -112,6 +114,13 @@ export class RunnerOverlay {
                 y_align: Clutter.ActorAlign.START,
             });
 
+            this._shellSettings = St.Settings.get();
+            this._highContrastChangedId = this._shellSettings.connect(
+                'notify::high-contrast',
+                () => this._syncTheme(),
+            );
+            this._syncTheme();
+
             this._entry = new St.Entry({
                 style_class: 'search-entry lumon-search-entry',
                 hint_text: 'Search…',
@@ -137,6 +146,7 @@ export class RunnerOverlay {
 
             if (this._settings) {
                 this._settingSignalIds.push(
+                    this._settings.connect('changed::theme', () => this._syncTheme()),
                     this._settings.connect('changed::max-visible-results', () => {
                         const value = this._settings.get_int('max-visible-results');
                         this._presentation?.setMaxVisibleRows(value);
@@ -212,6 +222,16 @@ export class RunnerOverlay {
 
     get isOpen() {
         return this._state ? this._state.isOpen : false;
+    }
+
+    _syncTheme() {
+        const useYaru = this._settings?.get_string('theme') === 'yaru-dark' &&
+            !this._shellSettings?.high_contrast;
+
+        if (useYaru)
+            this._container?.add_style_class_name('lumon-theme-yaru-dark');
+        else
+            this._container?.remove_style_class_name('lumon-theme-yaru-dark');
     }
 
     _setInteractive(enabled) {
@@ -660,6 +680,13 @@ export class RunnerOverlay {
             for (const id of settingSignalIds)
                 safe('setting listener', () => settings.disconnect(id));
         }
+
+        const shellSettings = this._shellSettings;
+        const highContrastChangedId = this._highContrastChangedId;
+        this._shellSettings = null;
+        this._highContrastChangedId = 0;
+        if (shellSettings && highContrastChangedId)
+            safe('high contrast listener', () => shellSettings.disconnect(highContrastChangedId));
 
         safe('disable input picking', () => this._setInteractive(false));
 

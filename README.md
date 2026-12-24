@@ -13,7 +13,7 @@ Press **Super + F** to find apps, files, settings and more without leaving your 
 - Native GNOME search results, including the calculator and system actions
 - Keyboard and mouse navigation
 - Adjustable position, monitor, size and search providers
-- Native GNOME styling with no dimmed background
+- Native GNOME styling by default, optional Yaru-dark palette, no dimmed background
 - No separate file index or telemetry
 
 **Compatibility:** GNOME Shell 51. Tested on Fedora 45 with Wayland.
@@ -53,6 +53,8 @@ Log out and back in, then enable Lumon as above. Use either the system RPM or a 
 - Type to search, use **↑ / ↓** to select, and **Enter** to open.
 - **Esc** closes the launcher.
 - Open preferences with `gnome-extensions prefs lumon@jhakuzi` or through the Extensions app.
+
+Choose GNOME (Default) or Yaru-dark in **General → Appearance → Launcher Theme**. The GNOME option follows your Shell theme; high contrast always uses the system theme.
 
 Optional search prefixes can be enabled in preferences: `@` for apps, `/` for files, `=` for calculations and `:` for settings.
 

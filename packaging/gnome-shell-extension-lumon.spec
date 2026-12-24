@@ -1,5 +1,5 @@
 Name:           gnome-shell-extension-lumon
-Version:        0.1.0
+Version:        0.1.1~rc1
 Release:        1%{?dist}
 Summary:        Native keyboard-driven launcher for GNOME Shell
 License:        GPL-2.0-or-later
@@ -43,5 +43,8 @@ test -f %{buildroot}%{extensiondir}/src/preferences/widgetUtils.js
 %{_datadir}/glib-2.0/schemas/org.gnome.shell.extensions.lumon.gschema.xml
 
 %changelog
+* Fri Dec 25 2026 Devon - 0.1.1~rc1-1
+- Review candidate: native GNOME theme default and optional Yaru-dark palette.
+
 * Thu Dec 24 2026 Nachten - 0.1.0-1
 - Initial release for GNOME Shell 51.

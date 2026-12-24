@@ -242,6 +242,28 @@ app.connect('activate', () => {
                 findWidgets(child, predicate, acc);
             return acc;
         };
+        const themeRows = findWidgets(window, w => w instanceof Adw.ComboRow && w.title === 'Launcher Theme');
+        if (themeRows.length !== 1 || themeRows[0].selected !== 0 ||
+            settings.get_string('theme') !== 'system')
+            throw new Error('Expected GNOME theme to be selected by default');
+        const themeRow = themeRows[0];
+        themeRow.selected = 1;
+        flush();
+        if (settings.get_string('theme') !== 'yaru-dark')
+            throw new Error('Selecting Yaru-dark must persist the theme preference');
+        settings.reset('theme');
+        flush();
+        if (themeRow.selected !== 0 || settings.get_string('theme') !== 'system')
+            throw new Error('Resetting theme must restore GNOME default');
+        settings.set_string('theme', 'yaru-dark');
+        flush();
+        if (themeRow.selected !== 1)
+            throw new Error('External GSettings theme change must update the preference');
+        themeRow.selected = 0;
+        flush();
+        if (settings.get_string('theme') !== 'system')
+            throw new Error('Selecting default must restore native GNOME styling');
+
         const edgeRows = findWidgets(window, w => w instanceof Adw.SpinRow && w.title === 'Distance From Edge');
         if (edgeRows.length !== 1 || Math.round(edgeRows[0].get_value()) !== 0)
             throw new Error(`Expected Distance From Edge to show 0 for legacy custom, got ${edgeRows[0]?.get_value?.()}`);

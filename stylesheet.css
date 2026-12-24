@@ -1,9 +1,7 @@
-/* Lumon — Native GNOME Shell styling overrides.
- * Reuses active shell theme classes (.search-section-content, .search-entry,
- * .search-entry-icon, .list-search-result, .list-search-result-content,
- * .list-search-result-title, .list-search-result-description,
- * .search-statustext) so colors, borders, focus rings, and fonts follow the
- * active theme (e.g. Yaru-dark, Adwaita) without hardcoding palette values.
+/* Lumon — Native GNOME Shell styling.
+ * The default uses the active Shell theme classes (Adwaita on stock GNOME),
+ * including its accent, contrast and focus styles. The optional Yaru-dark
+ * palette below is scoped to the runner and needs no external theme.
  *
  * Geometry (concentric corner radii):
  *   outer container radius (24px) = inner radius (12px) + content inset (12px)
@@ -21,7 +19,7 @@
     padding-left: 0;
     padding-right: 0;
     border-radius: 24px;
-    /* Matches GNOME Shell 51.2 / Yaru-dark .popup-menu-content elevation. */
+    /* Subtle elevation above the workspace. */
     box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);
 }
 
@@ -131,4 +129,75 @@
 
 .lumon-empty-label:rtl {
     margin-left: 10px;
+}
+
+/* Optional Yaru-dark palette. Neutral greys and Ubuntu orange are inspired
+ * by Yaru's public palette; layout and typography remain native to Shell.
+ * Only enabled by the user's theme preference, and never in high contrast. */
+.lumon-container.lumon-theme-yaru-dark {
+    color: #f2f2f2;
+    background-color: #383838;
+    border-color: transparent;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry {
+    color: #f2f2f2;
+    background-color: #363636;
+    selected-color: #ffffff;
+    selection-background-color: #a84020;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry:hover {
+    background-color: #404040;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry:focus {
+    color: #f2f2f2;
+    background-color: #404040;
+    box-shadow: inset 0 0 0 2px #ed6a3b !important;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry:insensitive {
+    color: #b0b0b0;
+    background-color: #303030;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry StLabel.hint-text,
+.lumon-theme-yaru-dark .search-entry-icon {
+    color: #d0d0d0;
+}
+
+.lumon-theme-yaru-dark .lumon-result-row {
+    color: #f2f2f2;
+    background-color: transparent;
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:hover,
+.lumon-theme-yaru-dark .lumon-result-row:focus,
+.lumon-theme-yaru-dark .lumon-result-row:selected,
+.lumon-theme-yaru-dark .lumon-result-row:checked {
+    color: #ffffff;
+    background-color: #505050;
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:active {
+    background-color: #585858;
+}
+
+.lumon-theme-yaru-dark .lumon-result-title {
+    color: #f2f2f2;
+}
+
+.lumon-theme-yaru-dark .lumon-result-description,
+.lumon-theme-yaru-dark .lumon-empty-label {
+    color: #d0d0d0;
+}
+
+.lumon-theme-yaru-dark StScrollBar > .vhandle {
+    background-color: #777777;
+}
+
+.lumon-theme-yaru-dark StScrollBar > .vhandle:hover,
+.lumon-theme-yaru-dark StScrollBar > .vhandle:active {
+    background-color: #a0a0a0;
 }
