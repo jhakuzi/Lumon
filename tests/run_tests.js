@@ -14,8 +14,25 @@ import {
     ScrollbarVisibilityController,
 } from '../src/search/scrollbarController.js';
 import {
+    ANCHORS,
+    BASE_MARGIN_PX,
+    DEFAULT_ANCHOR,
+    MIN_USABLE_RESULTS_PX,
+    POSITION_SETTING_KEYS,
+    computeAnchorGeometry,
+    formatMonitorLabel,
+    getAnchorAxes,
+    getExpansionDirection,
+    isPositionDefault,
+    normalizeAnchor,
+    resetPositionSettings,
+    resolveTargetMonitor,
+} from '../src/positionMath.js';
+import {
     DEFAULT_MAX_VISIBLE_RESULTS,
     clampVisibleResults,
+    computeDefaultScrollValue,
+    computeNextLogicalIndex,
     computeScrollTarget,
     computeViewportHeight,
 } from '../src/search/viewportMath.js';
@@ -1274,7 +1291,7 @@ async function main() {
         const backend = Gio.memory_settings_backend_new();
         const settings = new Gio.Settings({settings_schema: schema, backend});
 
-        assertEqual(schema.list_keys().length, 11, 'schema must contain 11 keys');
+        assertEqual(schema.list_keys().length, 12, 'schema must contain 12 keys (Phase 4.1 adds monitor-connector)');
         assertEqual(settings.get_strv('toggle-shortcut'), ['<Super>f']);
         assertEqual(settings.get_int('width'), 640);
         assertEqual(settings.get_int('max-visible-results'), 5);
@@ -1321,6 +1338,347 @@ async function main() {
 
         // Conflict lookup with empty schema list returns null safely.
         assertEqual(findShortcutConflict('<Super>f', {schemaIds: []}), null);
+    });
+
+    await runTest('positionMath computes all nine anchors, default top-center 15%, alignment, and directions', () => {
+        const workArea = {x: 0, y: 32, width: 1920, height: 1048};
+        const collapsedHeight = 60;
+
+        assertEqual(DEFAULT_ANCHOR, 'top-center');
+        assertEqual(ANCHORS.length, 9);
+
+        const expected = {};
+        for (const anchor of ANCHORS) {
+            const g = computeAnchorGeometry({
+                workArea,
+                scaleFactor: 1,
+                desiredWidth: 640,
+                collapsedHeight,
+                positionPreset: anchor,
+                edgeMarginPercent: 15,
+                offsetX: 0,
+                offsetY: 0,
+                minResultsHeight: MIN_USABLE_RESULTS_PX,
+            });
+            expected[anchor] = g;
+        }
+
+        // Horizontal alignment (vertical edge percentage never affects horizontal X).
+        assertEqual(expected['top-left'].x, BASE_MARGIN_PX, 'top-left aligned to left margin');
+        assertEqual(expected['center-left'].x, BASE_MARGIN_PX, 'center-left aligned to left margin');
+        assertEqual(expected['bottom-left'].x, BASE_MARGIN_PX, 'bottom-left aligned to left margin');
+
+        assertEqual(expected['top-center'].x, 640, 'top-center horizontally centered');
+        assertEqual(expected['center'].x, 640, 'center horizontally centered');
+        assertEqual(expected['bottom-center'].x, 640, 'bottom-center horizontally centered');
+
+        assertEqual(expected['top-right'].x, 1920 - 640 - BASE_MARGIN_PX, 'top-right aligned to right margin');
+        assertEqual(expected['center-right'].x, 1920 - 640 - BASE_MARGIN_PX, 'center-right aligned to right margin');
+        assertEqual(expected['bottom-right'].x, 1920 - 640 - BASE_MARGIN_PX, 'bottom-right aligned to right margin');
+
+        // Vertical alignment.
+        const expectedTopY = 32 + Math.round(1048 * 0.15);
+        assertEqual(expected['top-left'].entryY, expectedTopY);
+        assertEqual(expected['top-center'].entryY, expectedTopY);
+        assertEqual(expected['top-right'].entryY, expectedTopY);
+
+        const expectedCenterY = 32 + Math.round((1048 - collapsedHeight) / 2);
+        assertEqual(expected['center-left'].entryY, expectedCenterY);
+        assertEqual(expected['center'].entryY, expectedCenterY);
+        assertEqual(expected['center-right'].entryY, expectedCenterY);
+
+        const expectedBottomEntryBottom = 32 + 1048 - Math.round(1048 * 0.15);
+        assertEqual(expected['bottom-left'].entryBottom, expectedBottomEntryBottom);
+        assertEqual(expected['bottom-center'].entryBottom, expectedBottomEntryBottom);
+        assertEqual(expected['bottom-right'].entryBottom, expectedBottomEntryBottom);
+
+        // Expansion directions and anchorBoxY.
+        for (const anchor of ['top-left', 'top-center', 'top-right', 'center-left', 'center', 'center-right']) {
+            assertEqual(expected[anchor].expandDirection, 'down', `${anchor} expands downward`);
+            assertEqual(expected[anchor].anchorBoxY, expected[anchor].entryY, `${anchor} anchorBox starts at entryY`);
+        }
+        for (const anchor of ['bottom-left', 'bottom-center', 'bottom-right']) {
+            assertEqual(expected[anchor].expandDirection, 'up', `${anchor} expands upward`);
+            assertEqual(
+                expected[anchor].anchorBoxY + expected[anchor].maxHeight,
+                expected[anchor].entryBottom,
+                `${anchor} anchorBox bottom aligns with entryBottom`,
+            );
+        }
+
+        // Edge-distance applicability.
+        assertEqual(getAnchorAxes('center-left').usesEdgeDistance, false);
+        assertEqual(getAnchorAxes('center').usesEdgeDistance, false);
+        assertEqual(getAnchorAxes('center-right').usesEdgeDistance, false);
+        assertEqual(getAnchorAxes('top-center').usesEdgeDistance, true);
+        assertEqual(getAnchorAxes('bottom-center').usesEdgeDistance, true);
+    });
+
+    await runTest('positionMath keeps entry stationary, handles offsets, clamping, negative coords, portrait, and scaling', () => {
+        const workArea = {x: 0, y: 32, width: 1920, height: 1048};
+        const collapsedHeight = 60;
+
+        // Entry stays strictly stationary when results change height (computed from collapsedHeight).
+        const topGeom = computeAnchorGeometry({
+            workArea,
+            collapsedHeight,
+            positionPreset: 'top-center',
+            edgeMarginPercent: 15,
+        });
+        const bottomGeom = computeAnchorGeometry({
+            workArea,
+            collapsedHeight,
+            positionPreset: 'bottom-center',
+            edgeMarginPercent: 15,
+        });
+        const h1 = computeViewportHeight({rowHeights: [52], maxVisibleRows: 5, maxAvailableHeight: topGeom.availableResultsHeight});
+        const h5 = computeViewportHeight({rowHeights: [52, 52, 52, 52, 52], maxVisibleRows: 5, maxAvailableHeight: topGeom.availableResultsHeight});
+        assert(h5 > h1, 'result viewport grows with more rows');
+        assertEqual(topGeom.entryY, computeAnchorGeometry({workArea, collapsedHeight, positionPreset: 'top-center', edgeMarginPercent: 15}).entryY);
+        assertEqual(bottomGeom.entryBottom, computeAnchorGeometry({workArea, collapsedHeight, positionPreset: 'bottom-center', edgeMarginPercent: 15}).entryBottom);
+
+        // Positive and negative offsets.
+        const pos = computeAnchorGeometry({
+            workArea,
+            collapsedHeight,
+            positionPreset: 'center',
+            offsetX: 100,
+            offsetY: -50,
+        });
+        const neg = computeAnchorGeometry({
+            workArea,
+            collapsedHeight,
+            positionPreset: 'center',
+            offsetX: -120,
+            offsetY: 80,
+        });
+        assertEqual(pos.x, 740);
+        assertEqual(pos.entryY, 32 + Math.round((1048 - 60) / 2) - 50);
+        assertEqual(neg.x, 520);
+        assertEqual(neg.entryY, 32 + Math.round((1048 - 60) / 2) + 80);
+
+        // Extreme offset clamping + minimum usable results headroom safeguard.
+        const extremeDown = computeAnchorGeometry({
+            workArea,
+            collapsedHeight,
+            positionPreset: 'top-center',
+            offsetX: 2000,
+            offsetY: 2000,
+            minResultsHeight: 56,
+        });
+        assertEqual(extremeDown.x, 1920 - 640 - BASE_MARGIN_PX, 'extreme X clamps to right margin');
+        assert(extremeDown.availableResultsHeight >= 56, 'extreme downward offset preserves min usable results headroom');
+
+        const extremeUp = computeAnchorGeometry({
+            workArea,
+            collapsedHeight,
+            positionPreset: 'bottom-center',
+            offsetX: -2000,
+            offsetY: -2000,
+            minResultsHeight: 56,
+        });
+        assertEqual(extremeUp.x, BASE_MARGIN_PX, 'extreme negative X clamps to left margin');
+        assert(extremeUp.availableResultsHeight >= 56, 'extreme upward offset preserves min usable results headroom');
+
+        // Negative monitor coordinates (left/above primary monitor).
+        const negWorkArea = {x: -1920, y: -200, width: 1920, height: 1080};
+        const negMon = computeAnchorGeometry({
+            workArea: negWorkArea,
+            collapsedHeight,
+            positionPreset: 'top-left',
+        });
+        assertEqual(negMon.x, -1920 + BASE_MARGIN_PX);
+        assert(negMon.entryY >= -200 && negMon.entryY < 880, 'negative Y monitor coordinates preserved');
+
+        // Multiple resolutions & portrait display.
+        const small = computeAnchorGeometry({workArea: {x: 0, y: 28, width: 1366, height: 740}, collapsedHeight, positionPreset: 'top-center'});
+        const uhd = computeAnchorGeometry({workArea: {x: 0, y: 32, width: 3840, height: 2128}, collapsedHeight, positionPreset: 'top-center'});
+        const portrait = computeAnchorGeometry({workArea: {x: 0, y: 32, width: 1080, height: 1888}, collapsedHeight, positionPreset: 'bottom-center'});
+        assertEqual(small.width, 640);
+        assertEqual(uhd.width, 640);
+        assertEqual(portrait.x, 220);
+        assertEqual(portrait.expandDirection, 'up');
+
+        // Scale factors (1, 1.25, 1.5, 2) without double-scaling work area.
+        const scaled125 = computeAnchorGeometry({workArea: {x: 0, y: 32, width: 2560, height: 1408}, scaleFactor: 1.25, desiredWidth: 640, collapsedHeight: 75, positionPreset: 'top-left'});
+        const scaled150 = computeAnchorGeometry({workArea: {x: 0, y: 32, width: 2560, height: 1408}, scaleFactor: 1.5, desiredWidth: 640, collapsedHeight: 90, positionPreset: 'top-left'});
+        const scaled200 = computeAnchorGeometry({workArea: {x: 0, y: 32, width: 2560, height: 1408}, scaleFactor: 2, desiredWidth: 640, collapsedHeight: 120, positionPreset: 'top-left'});
+        assertEqual(scaled125.width, 800);
+        assertEqual(scaled125.x, 20);
+        assertEqual(scaled150.width, 960);
+        assertEqual(scaled200.width, 1280);
+
+        // Work-area dock + top-bar insets constrain available results height for 3/5/12 rows.
+        const constrained = computeAnchorGeometry({workArea: {x: 0, y: 40, width: 1920, height: 420}, collapsedHeight: 60, positionPreset: 'top-center', edgeMarginPercent: 20});
+        const twelveHeights = Array.from({length: 12}, () => 52);
+        const h3 = computeViewportHeight({rowHeights: twelveHeights, maxVisibleRows: 3, spacing: 2, maxAvailableHeight: constrained.availableResultsHeight});
+        const h12 = computeViewportHeight({rowHeights: twelveHeights, maxVisibleRows: 12, spacing: 2, maxAvailableHeight: constrained.availableResultsHeight});
+        assertEqual(h3, 160);
+        assert(h12 <= constrained.availableResultsHeight, '12-row viewport clamped to work-area headroom');
+    });
+
+    await runTest('resolveTargetMonitor handles connector fallback, legacy index, lock, and label formatting', () => {
+        const monitors = [
+            {index: 0, connector: 'DP-1', x: 0, y: 0, width: 2560, height: 1440},
+            {index: 1, connector: 'DP-2', x: 2560, y: 0, width: 1920, height: 1080},
+        ];
+
+        // Connected connector resolves directly.
+        const byConn = resolveTargetMonitor({
+            mode: 'connector',
+            monitorConnector: 'DP-2',
+            monitors,
+            currentMonitorIndex: 0,
+            primaryMonitorIndex: 0,
+        });
+        assertEqual(byConn.monitor.connector, 'DP-2');
+        assertEqual(byConn.usedFallback, false);
+
+        // Disconnected connector falls back without mutating preferred connector.
+        const disconnected = resolveTargetMonitor({
+            mode: 'connector',
+            monitorConnector: 'HDMI-1',
+            monitors,
+            currentMonitorIndex: 1,
+            primaryMonitorIndex: 0,
+        });
+        assertEqual(disconnected.monitor.connector, 'DP-2');
+        assertEqual(disconnected.usedFallback, true);
+
+        // Preferred monitor restored when reconnected.
+        const reconnected = resolveTargetMonitor({
+            mode: 'connector',
+            monitorConnector: 'HDMI-1',
+            monitors: [...monitors, {index: 2, connector: 'HDMI-1', x: -1920, y: 0, width: 1920, height: 1080}],
+            currentMonitorIndex: 0,
+            primaryMonitorIndex: 0,
+        });
+        assertEqual(reconnected.monitor.connector, 'HDMI-1');
+        assertEqual(reconnected.usedFallback, false);
+
+        // Legacy index fallback.
+        const badIndex = resolveTargetMonitor({
+            mode: 'index',
+            monitorIndex: 5,
+            monitors,
+            currentMonitorIndex: 0,
+            primaryMonitorIndex: 0,
+        });
+        assertEqual(badIndex.monitor.index, 0);
+        assertEqual(badIndex.usedFallback, true);
+
+        // 'current' monitor stays locked while open even if pointer moves.
+        const locked = resolveTargetMonitor({
+            mode: 'current',
+            monitors,
+            currentMonitorIndex: 1,
+            primaryMonitorIndex: 0,
+            lockedMonitor: {index: 0, connector: 'DP-1'},
+        });
+        assertEqual(locked.monitor.connector, 'DP-1');
+
+        // Monitor label formatting avoids repeated manufacturer prefix and disambiguates duplicates.
+        assertEqual(
+            formatMonitorLabel({manufacturer: 'MSI', model: 'MAG 273Q X24', connector: 'DP-1'}),
+            'MSI MAG 273Q X24 (DP-1)',
+        );
+        assertEqual(
+            formatMonitorLabel({manufacturer: 'Dell', model: 'Dell U2723QE', connector: 'DP-2'}),
+            'Dell U2723QE (DP-2)',
+        );
+        assertEqual(
+            formatMonitorLabel({manufacturer: 'LG', model: 'UltraGear', connector: 'DP-1', width: 2560, height: 1440, duplicateBaseName: true}),
+            'LG UltraGear (DP-1) — 2560×1440',
+        );
+    });
+
+    await runTest('legacy presets, resetPositionSettings, and upward navigation/scroll math behave correctly', () => {
+        // Legacy preset compatibility.
+        assertEqual(normalizeAnchor('top'), 'top-center');
+        assertEqual(normalizeAnchor('center'), 'center');
+        assertEqual(normalizeAnchor('custom'), 'top-center');
+        assertEqual(getExpansionDirection('bottom-right'), 'up');
+        assertEqual(getExpansionDirection('top'), 'down');
+
+        const legacyCustomGeom = computeAnchorGeometry({
+            workArea: {x: 0, y: 32, width: 1920, height: 1048},
+            collapsedHeight: 60,
+            positionPreset: 'custom',
+            edgeMarginPercent: 25,
+            offsetY: 120,
+        });
+        assertEqual(legacyCustomGeom.entryY, 32 + 120, 'legacy custom uses 0% edge margin plus offsetY');
+
+        // Reset Position resets ONLY the 7 positioning keys and preserves all others.
+        const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
+        const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            Gio.SettingsSchemaSource.get_default(),
+            false,
+        );
+        const schema = schemaSource.lookup('org.gnome.shell.extensions.lumon', false);
+        const backend = Gio.memory_settings_backend_new();
+        const settings = new Gio.Settings({settings_schema: schema, backend});
+
+        assertEqual(isPositionDefault(settings), true);
+        settings.set_strv('toggle-shortcut', ['<Alt>space']);
+        settings.set_int('width', 800);
+        settings.set_int('max-visible-results', 9);
+        settings.set_boolean('show-result-descriptions', false);
+        settings.set_boolean('close-on-outside-click', false);
+
+        settings.set_string('monitor-mode', 'connector');
+        settings.set_string('monitor-connector', 'DP-2');
+        settings.set_int('monitor-index', 2);
+        settings.set_string('position-preset', 'bottom-right');
+        settings.set_int('top-margin-percent', 22);
+        settings.set_int('offset-x', 45);
+        settings.set_int('offset-y', -30);
+        assertEqual(isPositionDefault(settings), false);
+
+        resetPositionSettings(settings);
+        assertEqual(isPositionDefault(settings), true);
+        assertEqual(POSITION_SETTING_KEYS.length, 7);
+        assertEqual(settings.get_string('monitor-mode'), 'current');
+        assertEqual(settings.get_string('monitor-connector'), '');
+        assertEqual(settings.get_int('monitor-index'), 0);
+        assertEqual(settings.get_string('position-preset'), 'top-center');
+        assertEqual(settings.get_int('top-margin-percent'), 15);
+        assertEqual(settings.get_int('offset-x'), 0);
+        assertEqual(settings.get_int('offset-y'), 0);
+
+        // Non-positioning settings must remain untouched.
+        assertEqual(settings.get_strv('toggle-shortcut'), ['<Alt>space']);
+        assertEqual(settings.get_int('width'), 800);
+        assertEqual(settings.get_int('max-visible-results'), 9);
+        assertEqual(settings.get_boolean('show-result-descriptions'), false);
+        assertEqual(settings.get_boolean('close-on-outside-click'), false);
+
+        // Legacy 'top' and 'custom' remain valid schema choices.
+        settings.set_string('position-preset', 'top');
+        assertEqual(settings.get_string('position-preset'), 'top');
+        settings.set_string('position-preset', 'custom');
+        assertEqual(settings.get_string('position-preset'), 'custom');
+
+        // Upward expansion navigation mapping & scroll defaults.
+        assertEqual(computeNextLogicalIndex({currentIndex: 0, count: 4, direction: 'down', expandDirection: 'down'}), 1);
+        assertEqual(computeNextLogicalIndex({currentIndex: 0, count: 4, direction: 'up', expandDirection: 'down'}), 3);
+
+        // In upward expansion, logical 0 sits at the bottom next to entry:
+        // pressing Up moves away from entry (0 -> 1 -> 2 -> 3 -> 0);
+        // pressing Down moves toward entry (0 -> 3 -> 2 -> 1 -> 0).
+        assertEqual(computeNextLogicalIndex({currentIndex: 0, count: 4, direction: 'up', expandDirection: 'up'}), 1);
+        assertEqual(computeNextLogicalIndex({currentIndex: 3, count: 4, direction: 'up', expandDirection: 'up'}), 0);
+        assertEqual(computeNextLogicalIndex({currentIndex: 0, count: 4, direction: 'down', expandDirection: 'up'}), 3);
+        assertEqual(computeNextLogicalIndex({currentIndex: 2, count: 4, direction: 'down', expandDirection: 'up'}), 1);
+        assertEqual(computeNextLogicalIndex({currentIndex: 0, count: 0, direction: 'up', expandDirection: 'up'}), -1);
+
+        // Default scroll positions and clamping in both directions.
+        assertEqual(computeDefaultScrollValue({expandDirection: 'down', upper: 646, pageSize: 268}), 0);
+        assertEqual(computeDefaultScrollValue({expandDirection: 'up', upper: 646, pageSize: 268}), 378);
+        assertEqual(computeDefaultScrollValue({expandDirection: 'up', upper: 200, pageSize: 268}), 0);
+        assertEqual(computeScrollTarget({current: 378, pageSize: 268, upper: 646, itemTop: 590, itemBottom: 642}), null);
+        assertEqual(computeScrollTarget({current: 378, pageSize: 268, upper: 646, itemTop: 100, itemBottom: 152}), 100);
     });
 }
 
