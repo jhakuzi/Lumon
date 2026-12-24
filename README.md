@@ -1,12 +1,16 @@
-# Lumon
+<p align="center">
+  <img src="icons/hicolor/scalable/apps/uk.nachten.Lumon.svg" alt="Lumon" width="96">
+</p>
 
-Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's KRunner, with native GNOME styling designed for Ubuntu's Yaru-dark theme.
+<h1 align="center">Lumon</h1>
+
+<p align="center">Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's KRunner, with native GNOME styling designed for Ubuntu's Yaru-dark theme.</p>
 
 - **Extension UUID:** `lumon@jhakuzi`
 - **GSettings schema:** `org.gnome.shell.extensions.lumon`
 - **Target environment:** Fedora 45, GNOME Shell 51.2, Wayland, Yaru-dark
 
-## Current Capabilities (Phase 1 – Phase 5.0)
+## Current Capabilities (Phase 1 – Phase 5.1)
 
 ### Phase 1 — Native Runner Overlay
 - Extension lifecycle (`enable()` / `disable()`) with complete cleanup of actors, signals, keybindings, transitions, cancellables, timers, and modal grabs.
@@ -100,6 +104,13 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 - **Scrollbar & typography polish:** Adds `padding: 4px 0;` on `.lumon-results-scroll StScrollBar` so scrollbar ends stay clear of the `24px` outer corners while keeping the approved `d4e108b` `12px` trailing outer-padding alignment intact (`2px + 8px + 2px`). Refines `.lumon-result-title` weight to `600` and overrides `.search-statustext`'s large bold Overview heading on `.lumon-empty-label` with compact secondary text (`0.95em`, normal weight).
 - **Theme compatibility:** Zero hardcoded theme colors or font families; surface colors, borders, accent focus rings, icons, and fonts continue to come directly from the active Shell theme (Yaru-dark, Adwaita Dark/Light, High Contrast).
 
+### Phase 5.1 — Preferences Refinement & Branding
+- **Restructured Search page (`searchPage.js`):** Organized into five clean native `Adw.PreferencesGroup`s (**Search Settings**, **Built-in Providers**, **External Providers**, **Results**, and **Search Prefixes**). Both provider groups hide completely when **Follow GNOME Search Settings** is enabled while preserving saved custom choices. Built-in rows display `view-app-grid-symbolic` and `system-shutdown-symbolic`.
+- **Clean, accessible external provider rows (`providerRow.js`):** Leading drag handle positioned before the native application icon, followed by the provider name and switch (no permanent arrow buttons). Reordering works via native GTK4 drag-and-drop, direct `Alt+Up` / `Alt+Down` keyboard shortcuts when focused, or the native context menu (right-click, long-press, `Menu`, or `Shift+F10`), keeping focus on the moved provider.
+- **Restricted provider appearance:** Providers blocked by GNOME settings, `disable-external`, or parental controls render insensitive with no drag handle, drop target, context menu, or reordering actions while keeping icons and titles vertically aligned.
+- **Prefix presentation:** Switch renamed to **Enable Search Prefixes** to avoid duplicating the group heading; **Available Prefixes** rows use uniform `Gtk.SizeGroup` keycap-style monospace badges aligned cleanly with titles and subdued examples.
+- **Official Lumon branding & About dialog (`icons/hicolor/scalable/apps/uk.nachten.Lumon.svg`, `aboutDialog.js`):** Bundled scalable SVG logo registered locally with `Gtk.IconTheme` (without touching system icon themes or caches, with `system-search-symbolic` fallback) and displayed in `Adw.AboutDialog` alongside the exact italicized phrase *Please enjoy each search result equally.*
+
 ## Known Limitations & Requirements
 
 - Shortcut conflict detection inspects standard installed GNOME keybinding schemas (`org.gnome.desktop.wm.keybindings`, `org.gnome.shell.keybindings`, `org.gnome.mutter.keybindings`, `org.gnome.mutter.wayland.keybindings`, `org.gnome.settings-daemon.plugins.media-keys`). It cannot detect every third-party application or compositor shortcut under Wayland.
@@ -119,6 +130,8 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 ├── prefs.js                                              # GTK4/Libadwaita preferences entry point
 ├── metadata.json                                         # GNOME Shell 51 metadata
 ├── stylesheet.css                                        # Minimal native theme overrides
+├── icons/
+│   └── hicolor/scalable/apps/uk.nachten.Lumon.svg        # Official bundled Lumon logo
 ├── Makefile                                              # Build, test, dev, pack, install helpers
 ├── scripts/
 │   ├── dev.sh                                            # Isolated nested GNOME Shell launcher (not packaged)
