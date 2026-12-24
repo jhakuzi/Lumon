@@ -1,8 +1,14 @@
 import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import {resetAllLumonSettings} from '../search/providerConfig.js';
+
+export const LUMON_ICON_NAME = 'uk.nachten.Lumon';
+export const FALLBACK_ICON_NAME = 'system-search-symbolic';
+export const APPROVED_EASTER_EGG = 'Please enjoy each search result equally.';
 
 function findHeaderBar(widget) {
     if (!widget)
@@ -19,20 +25,91 @@ function findHeaderBar(widget) {
 }
 
 /**
+ * Formats the About dialog comments using Pango markup with safe escaping
+ * for the translatable description while keeping the approved English phrase
+ * intact.
+ *
+ * @param {string} description Translated ordinary application description.
+ * @returns {string}
+ */
+export function buildAboutComments(description) {
+    const escaped = GLib.markup_escape_text(String(description ?? ''), -1);
+    return `${escaped}\n\n<i>${APPROVED_EASTER_EGG}</i>`;
+}
+
+/**
+ * Resolves the extension root directory relative to this module so icon
+ * registration works across installed, relocated, and preview environments
+ * without hardcoded paths.
+ *
+ * @returns {string}
+ */
+export function resolveDefaultExtensionDir() {
+    const modulePath = GLib.filename_from_uri(import.meta.url)[0];
+    const prefsDir = GLib.path_get_dirname(modulePath);
+    const srcDir = GLib.path_get_dirname(prefsDir);
+    return GLib.path_get_dirname(srcDir);
+}
+
+/**
+ * Registers the extension's bundled hicolor icon directory with GTK's icon
+ * theme (without duplicates) and verifies that `uk.nachten.Lumon` resolves.
+ * Falls back to `system-search-symbolic` with a warning if unavailable.
+ *
+ * @param {string|null} [extensionDir=null] Optional extension root override.
+ * @returns {{iconName: string, resolved: boolean, iconsDir: string}}
+ */
+export function registerExtensionIcons(extensionDir = null) {
+    const rootDir = extensionDir || resolveDefaultExtensionDir();
+    const iconsDir = GLib.build_filenamev([rootDir, 'icons']);
+
+    const display = Gdk.Display.get_default();
+    if (!display) {
+        console.warn('[Lumon] No GDK display available for icon theme registration.');
+        return {iconName: FALLBACK_ICON_NAME, resolved: false, iconsDir};
+    }
+
+    const iconTheme = Gtk.IconTheme.get_for_display(display);
+    const existingPaths = iconTheme.get_search_path() ?? [];
+    if (!existingPaths.includes(iconsDir))
+        iconTheme.add_search_path(iconsDir);
+
+    const resolved = iconTheme.has_icon(LUMON_ICON_NAME);
+    if (!resolved) {
+        console.warn(
+            `[Lumon] Bundled icon "${LUMON_ICON_NAME}" not found in ${iconsDir}; falling back to "${FALLBACK_ICON_NAME}".`,
+        );
+    }
+
+    return {
+        iconName: resolved ? LUMON_ICON_NAME : FALLBACK_ICON_NAME,
+        resolved,
+        iconsDir,
+    };
+}
+
+/**
  * Presents Lumon's native Libadwaita About dialog.
  * Omits license and copyright fields until a license is chosen in Phase 6,
  * and intentionally excludes personal email addresses.
  *
- * Strictly GTK4/Libadwaita/Gio — never imports GNOME Shell runtime modules.
+ * Strictly GTK4/GDK4/Libadwaita/Gio — never imports GNOME Shell runtime modules.
  */
-export function presentAboutDialog({parentWindow, metadata, gettext: _}) {
+export function presentAboutDialog({
+    parentWindow,
+    metadata,
+    extensionDir = null,
+    gettext: _,
+}) {
+    const {iconName} = registerExtensionIcons(extensionDir);
+
     const props = {
         application_name: 'Lumon',
         developer_name: 'Nachten',
         website: 'https://github.com/jhakuzi/Lumon',
         issue_url: 'https://github.com/jhakuzi/Lumon/issues',
-        comments: _('A lightweight, native search launcher for GNOME.'),
-        application_icon: 'system-search-symbolic',
+        comments: buildAboutComments(_('A lightweight, native search launcher for GNOME.')),
+        application_icon: iconName,
     };
 
     if (typeof metadata?.['version-name'] === 'string' && metadata['version-name'].trim())
@@ -84,7 +161,15 @@ export function presentResetDefaultsDialog({parentWindow, settings, gettext: _})
  *
  * @returns {Function} Cleanup callback removing registered window actions.
  */
-export function attachPreferencesMenu({window, settings, metadata, gettext: _}) {
+export function attachPreferencesMenu({
+    window,
+    settings,
+    metadata,
+    extensionDir = null,
+    gettext: _,
+}) {
+    registerExtensionIcons(extensionDir);
+
     const actionGroup = new Gio.SimpleActionGroup();
 
     const resetAction = new Gio.SimpleAction({name: 'reset-defaults'});
@@ -95,7 +180,12 @@ export function attachPreferencesMenu({window, settings, metadata, gettext: _}) 
 
     const aboutAction = new Gio.SimpleAction({name: 'about'});
     const aboutId = aboutAction.connect('activate', () => {
-        presentAboutDialog({parentWindow: window, metadata, gettext: _});
+        presentAboutDialog({
+            parentWindow: window,
+            metadata,
+            extensionDir,
+            gettext: _,
+        });
     });
     actionGroup.add_action(aboutAction);
 

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="name">
+  <title id="name">Lumon</title>
+  <rect width="512" height="512" rx="108" fill="#00777E"/>
+  <path fill="#FFFFFF" d="M246 89 Q256 72 266 89 C292 133 328 200 347 241 C361 270 368 288 368 313 C368 339 359 363 344 382 L295 333 A52 52 0 1 0 278 350 L326 398 C307 415 283 426 256 426 C195 426 144 374 144 313 C144 288 151 270 165 241 C184 200 220 133 246 89 Z"/>
+</svg>

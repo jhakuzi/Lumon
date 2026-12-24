@@ -12,13 +12,17 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
+    APPROVED_EASTER_EGG,
+    LUMON_ICON_NAME,
     attachPreferencesMenu,
     presentAboutDialog,
     presentResetDefaultsDialog,
+    registerExtensionIcons,
 } from '../src/preferences/aboutDialog.js';
 import {createGeneralPage} from '../src/preferences/generalPage.js';
 import {createPositionPage} from '../src/preferences/positionPage.js';
 import {presentPositionPreviewDialog} from '../src/preferences/positionPreviewDialog.js';
+import {createProviderRow} from '../src/preferences/providerRow.js';
 import {createSearchPage} from '../src/preferences/searchPage.js';
 
 const SCHEMA_ID = 'org.gnome.shell.extensions.lumon';
@@ -54,7 +58,7 @@ function loadRepoMetadata(repoRoot) {
     return {name: 'Lumon', version: 1, url: 'https://github.com/jhakuzi/Lumon'};
 }
 
-function buildWindow({app, settings, metadata}) {
+function buildWindow({app, settings, metadata, extensionDir}) {
     const window = new Adw.PreferencesWindow({
         application: app,
         title: 'Lumon — Preferences (Dev)',
@@ -78,6 +82,7 @@ function buildWindow({app, settings, metadata}) {
         window,
         settings,
         metadata,
+        extensionDir,
         gettext: text => text,
     });
     cleanups.push(cleanupMenu);
@@ -118,7 +123,12 @@ const app = new Adw.Application({
 });
 
 app.connect('activate', () => {
-    const {window, runCleanup} = buildWindow({app, settings, metadata});
+    const {window, runCleanup} = buildWindow({
+        app,
+        settings,
+        metadata,
+        extensionDir: repoRoot,
+    });
     window.present();
 
     if (isSmokeTest) {
@@ -128,9 +138,35 @@ app.connect('activate', () => {
                 context.iteration(false);
         };
 
-        // Exercise custom provider rows on the in-memory backend.
+        // Verify bundled SVG icon registers and resolves cleanly without duplicates.
+        const iconCheck = registerExtensionIcons(repoRoot);
+        if (!iconCheck.resolved || iconCheck.iconName !== LUMON_ICON_NAME)
+            throw new Error(`Expected bundled icon ${LUMON_ICON_NAME} to resolve in ${iconCheck.iconsDir}`);
+
+        // Exercise custom provider groups on the in-memory backend.
         settings.set_int('width', 760);
         settings.set_boolean('follow-gnome-search-settings', false);
+        flush();
+
+        // Exercise provider row context-menu construction and clean unparenting.
+        const testRow = createProviderRow({
+            provider: {
+                id: 'org.example.Test.desktop',
+                name: 'Test Provider',
+                icon: null,
+                gnomeAllowed: true,
+                effectiveEnabled: true,
+                restrictionReason: null,
+            },
+            index: 1,
+            upTarget: 0,
+            downTarget: 2,
+            interactive: true,
+            gettext: text => text,
+        });
+        if (!testRow.popover)
+            throw new Error('Expected movable provider row to expose a context menu popover');
+        testRow.cleanup();
         flush();
 
         // Exercise Position Preview dialog.
@@ -144,17 +180,22 @@ app.connect('activate', () => {
         previewDialog.force_close();
         flush();
 
-        // Exercise About dialog.
+        // Exercise About dialog icon and approved phrase.
         const aboutDialog = presentAboutDialog({
             parentWindow: window,
             metadata,
+            extensionDir: repoRoot,
             gettext: text => text,
         });
         flush();
+        if (aboutDialog.application_icon !== LUMON_ICON_NAME)
+            throw new Error(`About dialog used unexpected icon: ${aboutDialog.application_icon}`);
+        if (!aboutDialog.comments.includes(APPROVED_EASTER_EGG))
+            throw new Error('About dialog missing approved phrase');
         aboutDialog.force_close();
         flush();
 
-        // Exercise Reset confirmation cancellation (must NOT reset settings).
+        // Exercise Reset confirmation cancellation (must NOT reset settings or enable delay mode).
         const resetDialog = presentResetDefaultsDialog({
             parentWindow: window,
             settings,
@@ -166,6 +207,8 @@ app.connect('activate', () => {
 
         if (settings.get_int('width') !== 760)
             throw new Error('Cancelled reset dialog unexpectedly modified settings');
+        if (settings.delay_apply)
+            throw new Error('Shared settings unexpectedly entered delayed-apply mode');
 
         runCleanup();
         window.destroy();

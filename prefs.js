@@ -38,6 +38,7 @@ export default class LumonPreferences extends ExtensionPreferences {
             window,
             settings,
             metadata: this.metadata,
+            extensionDir: this.path,
             gettext: _,
         });
 

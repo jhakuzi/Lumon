@@ -87,6 +87,7 @@ mkdir -p \
     "$EXT_DIR/src/search" \
     "$EXT_DIR/src/preferences" \
     "$EXT_DIR/schemas" \
+    "$EXT_DIR/icons/hicolor/scalable/apps" \
     "$DEV_CONFIG/glib-2.0/settings" \
     "$DEV_CACHE" \
     "$DEV_STATE"
@@ -97,6 +98,7 @@ cp "$REPO_ROOT/src/search/"*.js "$EXT_DIR/src/search/"
 cp "$REPO_ROOT/src/preferences/"*.js "$EXT_DIR/src/preferences/"
 cp "$REPO_ROOT/schemas/org.gnome.shell.extensions.lumon.gschema.xml" "$EXT_DIR/schemas/"
 cp "$REPO_ROOT/schemas/gschemas.compiled" "$EXT_DIR/schemas/"
+cp "$REPO_ROOT/icons/hicolor/scalable/apps/uk.nachten.Lumon.svg" "$EXT_DIR/icons/hicolor/scalable/apps/"
 
 # Isolated keyfile settings backend — does not touch host dconf/GSettings
 cat > "$DEV_CONFIG/glib-2.0/settings/keyfile" <<EOF
