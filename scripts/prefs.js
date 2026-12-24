@@ -12,10 +12,13 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {createGeneralPage} from '../src/preferences/generalPage.js';
+import {createPositionPage} from '../src/preferences/positionPage.js';
+import {presentPositionPreviewDialog} from '../src/preferences/positionPreviewDialog.js';
 
 const SCHEMA_ID = 'org.gnome.shell.extensions.lumon';
 const PAGE_BUILDERS = [
-    createGeneralPage,
+    params => createGeneralPage(params),
+    params => createPositionPage({...params, allowLivePreview: false}),
 ];
 
 function createIsolatedSettings(schemaDir) {
@@ -37,7 +40,7 @@ function buildWindow({app, settings}) {
         application: app,
         title: 'Lumon — Preferences (Dev)',
         default_width: 580,
-        default_height: 560,
+        default_height: 620,
     });
 
     const cleanups = [];
@@ -91,7 +94,18 @@ app.connect('activate', () => {
     window.present();
 
     if (isSmokeTest) {
+        const previewDialog = presentPositionPreviewDialog({
+            parentWindow: window,
+            settings,
+            getSelectedMonitorInfo: () => ({width: 2560, height: 1440, label: 'Test Monitor'}),
+            gettext: text => text,
+        });
+
         const context = GLib.MainContext.default();
+        while (context.pending())
+            context.iteration(false);
+
+        previewDialog.force_close();
         while (context.pending())
             context.iteration(false);
 

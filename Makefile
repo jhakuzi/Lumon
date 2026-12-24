@@ -2,7 +2,7 @@ UUID = lumon@jhakuzi
 INSTALL_DIR = $(HOME)/.local/share/gnome-shell/extensions/$(UUID)
 SCHEMA_DIR = schemas
 PACKAGE = $(UUID).shell-extension.zip
-JS_FILES = extension.js prefs.js src/positioning.js src/keybindings.js src/overlay.js src/resultList.js src/preferences/generalPage.js src/preferences/shortcutUtils.js src/preferences/shortcutDialog.js src/search/activation.js src/search/reconciler.js src/search/viewportMath.js src/search/presentationController.js src/search/scrollbarController.js src/search/appSearchProvider.js src/search/remoteSearchProvider.js src/search/providerRegistry.js src/search/searchController.js
+JS_FILES = extension.js prefs.js src/positioning.js src/positionMath.js src/keybindings.js src/overlay.js src/resultList.js src/preferences/generalPage.js src/preferences/positionPage.js src/preferences/positionPreviewDialog.js src/preferences/shortcutUtils.js src/preferences/shortcutDialog.js src/search/activation.js src/search/reconciler.js src/search/viewportMath.js src/search/presentationController.js src/search/scrollbarController.js src/search/appSearchProvider.js src/search/remoteSearchProvider.js src/search/providerRegistry.js src/search/searchController.js
 
 .PHONY: all schemas build test check pack install uninstall enable disable dev prefs logs doctor help clean
 
@@ -33,7 +33,7 @@ dev: check build
 	./scripts/dev.sh
 
 prefs: schemas
-	@for f in prefs.js src/preferences/*.js scripts/prefs.js; do \
+	@for f in prefs.js src/positionMath.js src/preferences/*.js scripts/prefs.js; do \
 		if command -v node >/dev/null 2>&1; then \
 			node --input-type=module --check < "$$f" || exit 1; \
 		fi; \
