@@ -4,7 +4,7 @@ SCHEMA_DIR = schemas
 PACKAGE = $(UUID).shell-extension.zip
 JS_FILES = extension.js prefs.js src/positioning.js src/keybindings.js src/overlay.js src/resultList.js src/preferences/generalPage.js src/preferences/shortcutUtils.js src/preferences/shortcutDialog.js src/search/activation.js src/search/reconciler.js src/search/viewportMath.js src/search/presentationController.js src/search/scrollbarController.js src/search/appSearchProvider.js src/search/remoteSearchProvider.js src/search/providerRegistry.js src/search/searchController.js
 
-.PHONY: all schemas build test check pack install uninstall enable disable clean
+.PHONY: all schemas build test check pack install uninstall enable disable dev prefs logs doctor help clean
 
 all: build
 
@@ -28,6 +28,44 @@ check:
 	done
 	$(MAKE) test
 	@echo "Checks passed."
+
+dev: check build
+	./scripts/dev.sh
+
+prefs: schemas
+	@for f in prefs.js src/preferences/*.js scripts/prefs.js; do \
+		if command -v node >/dev/null 2>&1; then \
+			node --input-type=module --check < "$$f" || exit 1; \
+		fi; \
+	done
+	gjs -m scripts/prefs.js
+
+logs:
+	./scripts/logs.sh
+
+doctor:
+	./scripts/doctor.sh
+
+help:
+	@echo "Lumon — Development"
+	@echo ""
+	@echo "  make dev        Build and launch an isolated nested GNOME Shell"
+	@echo "  make prefs      Preview the current preferences UI (in-memory settings)"
+	@echo "  make logs       Follow installed GNOME Shell and GJS logs"
+	@echo "  make doctor     Check development dependencies"
+	@echo "  make help       Show available Makefile targets"
+	@echo ""
+	@echo "Build & Packaging:"
+	@echo ""
+	@echo "  make build      Compile GSettings schema (default target)"
+	@echo "  make check      Validate metadata, schema, JS syntax, and run tests"
+	@echo "  make test       Run the automated GJS test suite"
+	@echo "  make pack       Build distributable zip package (excludes scripts/ and tests/)"
+	@echo "  make install    Install extension to ~/.local/share/gnome-shell/extensions/$(UUID)"
+	@echo "  make uninstall  Remove installed extension"
+	@echo "  make enable     Enable installed extension"
+	@echo "  make disable    Disable installed extension"
+	@echo "  make clean      Remove compiled schema, package, and .build/"
 
 pack: build
 	rm -f $(PACKAGE)
@@ -63,3 +101,4 @@ disable:
 
 clean:
 	rm -f $(SCHEMA_DIR)/gschemas.compiled $(PACKAGE)
+	rm -rf .build

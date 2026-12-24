@@ -87,7 +87,12 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 ├── prefs.js                                              # GTK4/Libadwaita preferences entry point
 ├── metadata.json                                         # GNOME Shell 51 metadata
 ├── stylesheet.css                                        # Minimal native theme overrides
-├── Makefile                                              # Build, test, check, pack, install helpers
+├── Makefile                                              # Build, test, dev, pack, install helpers
+├── scripts/
+│   ├── dev.sh                                            # Isolated nested GNOME Shell launcher (not packaged)
+│   ├── doctor.sh                                         # Read-only dependency diagnostic (not packaged)
+│   ├── logs.sh                                           # Installed extension log follower (not packaged)
+│   └── prefs.js                                          # Standalone prefs preview launcher (not packaged)
 ├── schemas/
 │   └── org.gnome.shell.extensions.lumon.gschema.xml      # GSettings schema (11 keys)
 ├── tests/
@@ -112,6 +117,54 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
         ├── searchController.js                           # Progressive async search coordinator
         └── viewportMath.js                               # Pure viewport height & scroll math
 ```
+
+## Development
+
+Use the isolated nested-session workflow to test changes without logging out of your Wayland session or modifying host settings.
+
+### Prerequisites (Fedora 45)
+
+Run `make doctor` to inspect required and optional dependencies. To launch a nested GNOME Shell 51 session (`make dev`), `mutter-devkit` is required:
+
+```bash
+sudo dnf install mutter-devkit
+```
+
+### Workflow Commands
+
+```bash
+# Check build, nested-session, preferences, and optional dependencies
+make doctor
+
+# Show all Makefile targets
+make help
+
+# Build, check, and launch an isolated nested GNOME Shell with the current source
+make dev
+
+# Preview the current preferences UI directly from source (isolated in-memory GSettings)
+make prefs
+
+# Follow recent logs for the installed extension and GJS prefs processes (Ctrl+C to exit)
+make logs
+```
+
+### Notes on the Nested Session (`make dev`)
+
+- **Isolation:** Stages the current repository build into a temporary directory under `.build/dev.XXXXXX` (cleaned up on exit) and runs `dbus-run-session gnome-shell --devkit --wayland` with isolated `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, and `GSETTINGS_BACKEND=keyfile`. Host extensions, host GNOME preferences, and your installed Lumon copy are never touched.
+- **Loading updated JavaScript:** Close the nested window and re-run `make dev`. Each run builds and launches a fresh GNOME Shell instance with the latest source.
+- **Keyboard shortcut:** To avoid conflicting with your host `<Super>f` binding, the isolated session defaults to `<Alt>space`. Override it with `LUMON_DEV_SHORTCUT`:
+  ```bash
+  LUMON_DEV_SHORTCUT='<Super><Shift>f' make dev
+  ```
+  Click inside the nested window to send keyboard input to it; move the pointer out or release focus using the devkit window controls to return to the host desktop.
+- **Theme appearance:** The isolated keyfile sets `color-scheme='prefer-dark'`, `gtk-theme='Yaru-dark'`, and `icon-theme='Yaru-dark'` without copying your full desktop config or enabling third-party extensions (such as User Themes). Shell chrome may therefore differ slightly from your host session's User Themes setup.
+- **Search providers:** Because `make dev` runs inside its own D-Bus session, host D-Bus search providers (for example Nautilus/Files, Calculator, Clocks, or Settings) may not be reachable or already running. Local application search and UI/motion behavior work inside the nested session; verify remote D-Bus providers in your real desktop session after installing.
+
+### Preferences Preview vs. Installed Preferences
+
+- `make prefs` runs `scripts/prefs.js` directly against the current repository's `src/preferences/*` modules and compiled local schema using an in-memory GSettings backend. Changes are discarded on exit and do not affect your real settings.
+- `gnome-extensions prefs lumon@jhakuzi` opens the *installed* extension's preferences window backed by your real GSettings/dconf database.
 
 ## Build, Test, Install, and Manage
 

@@ -3,4 +3,5 @@ schemas/gschemas.compiled
 *.zip
 build/
 dist/
+.build/
 .DS_Store
