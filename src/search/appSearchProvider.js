@@ -4,7 +4,16 @@ import St from 'gi://St';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 import * as AppDisplay from 'resource:///org/gnome/shell/ui/appDisplay.js';
 
-const MAX_RESULTS = 50;
+import {makeResultKey} from './reconciler.js';
+
+const MAX_DISPLAY_RESULTS = 10;
+
+function sanitizeSingleLine(value) {
+    if (value === null || value === undefined)
+        return '';
+
+    return String(value).replace(/\s*\r?\n+\s*/g, ' ').trim();
+}
 
 /**
  * Isolated adapter around GNOME Shell 51's native AppSearchProvider,
@@ -16,6 +25,7 @@ const MAX_RESULTS = 50;
 export class AppSearchProvider {
     constructor() {
         this.id = 'applications';
+        this.isRemote = false;
         this._provider = new AppDisplay.AppSearchProvider();
         this._appSys = Shell.AppSystem.get_default();
         this._systemActions = SystemActions.getDefault();
@@ -23,6 +33,8 @@ export class AppSearchProvider {
 
     /**
      * Searches installed applications (including Flatpaks) and native system actions.
+     * Returns the full valid ID set separately from display-limited items so
+     * subsequent subsearch refinements are never truncated prematurely.
      *
      * @param {string[]} terms Tokenized search terms.
      * @param {Gio.Cancellable} cancellable Cancellation handle for the request.
@@ -35,53 +47,70 @@ export class AppSearchProvider {
             return {ids: [], items: []};
         }
 
-        const rawIds = previousIds
+        const rawIds = previousIds && previousIds.length > 0
             ? await this._provider.getSubsearchResultSet(previousIds, terms, cancellable)
             : await this._provider.getInitialResultSet(terms, cancellable);
 
         if (cancellable?.is_cancelled() || !Array.isArray(rawIds) || rawIds.length === 0)
             return {ids: [], items: []};
 
-        // Guard AppSearchProvider.getResultMetas() against stale desktop IDs.
-        const validIds = rawIds
-            .slice(0, MAX_RESULTS)
-            .filter(id => !id.endsWith('.desktop') || this._appSys.lookup_app(id) !== null);
+        // Keep full valid ID set for subsearch while capping rendered metadata.
+        const fullValidIds = rawIds.filter(
+            id => typeof id === 'string' &&
+                (!id.endsWith('.desktop') || this._appSys.lookup_app(id) !== null),
+        );
 
-        if (validIds.length === 0)
+        if (fullValidIds.length === 0)
             return {ids: [], items: []};
 
-        const metas = await this._provider.getResultMetas(validIds, cancellable);
+        const displayIds = this._provider.filterResults
+            ? this._provider.filterResults(fullValidIds, MAX_DISPLAY_RESULTS)
+            : fullValidIds.slice(0, MAX_DISPLAY_RESULTS);
+
+        if (displayIds.length === 0)
+            return {ids: fullValidIds, items: []};
+
+        const metas = await this._provider.getResultMetas(displayIds, cancellable);
         if (cancellable?.is_cancelled() || !Array.isArray(metas))
-            return {ids: [], items: []};
+            return {ids: fullValidIds, items: []};
 
         const items = [];
         for (const meta of metas) {
-            if (!meta?.id)
+            if (!meta?.id || typeof meta.id !== 'string')
                 continue;
+
+            const key = makeResultKey(this.id, meta.id);
 
             if (meta.id.endsWith('.desktop')) {
                 const app = this._appSys.lookup_app(meta.id);
                 if (!app)
                     continue;
 
-                const rawDesc = app.get_description()?.trim() ?? '';
-                const description = rawDesc && rawDesc !== meta.name ? rawDesc : '';
+                const name = sanitizeSingleLine(meta.name ?? app.get_name()) || meta.id;
+                const rawDesc = sanitizeSingleLine(app.get_description());
+                const description = rawDesc && rawDesc !== name ? rawDesc : '';
 
                 items.push({
+                    key,
                     id: meta.id,
                     providerId: this.id,
-                    name: meta.name ?? app.get_name(),
+                    name,
                     description,
+                    iconSignature: `app:${meta.id}`,
                     createIcon: size => app.create_icon_texture(size),
                     activate: () => this._activateApp(meta.id),
                 });
             } else {
-                const iconName = this._systemActions.getIconName(meta.id);
+                const iconName = this._systemActions.getIconName(meta.id) || 'system-run-symbolic';
+                const name = sanitizeSingleLine(meta.name ?? this._systemActions.getName(meta.id)) || meta.id;
+
                 items.push({
+                    key,
                     id: meta.id,
                     providerId: this.id,
-                    name: meta.name ?? this._systemActions.getName(meta.id),
+                    name,
                     description: '',
+                    iconSignature: `sys:${meta.id}:${iconName}`,
                     createIcon: size => new St.Icon({
                         icon_name: iconName,
                         icon_size: size,
@@ -92,21 +121,21 @@ export class AppSearchProvider {
             }
         }
 
-        return {ids: validIds, items};
+        return {ids: fullValidIds, items};
     }
 
     _activateApp(id) {
         try {
             const app = this._appSys?.lookup_app(id);
             if (!app) {
-                console.warn(`[Lumon] Application not found for activation: ${id}`);
+                console.warn('[Lumon] Application not found for activation');
                 return false;
             }
 
             app.activate();
             return true;
         } catch (e) {
-            console.error(`[Lumon] Failed to activate application "${id}": ${e}`);
+            console.error(`[Lumon] Failed to activate application: ${e}`);
             return false;
         }
     }
@@ -114,14 +143,14 @@ export class AppSearchProvider {
     _activateSystemAction(id) {
         try {
             if (!this._systemActions) {
-                console.warn(`[Lumon] SystemActions unavailable for activation: ${id}`);
+                console.warn('[Lumon] SystemActions unavailable for activation');
                 return false;
             }
 
             this._systemActions.activateAction(id);
             return true;
         } catch (e) {
-            console.error(`[Lumon] Failed to activate system action "${id}": ${e}`);
+            console.error(`[Lumon] Failed to activate system action: ${e}`);
             return false;
         }
     }

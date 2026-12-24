@@ -2,6 +2,8 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {dedupeItemsByKey, resolveSelection} from './search/reconciler.js';
+
 const ICON_SIZE = 32;
 const MAX_VISIBLE_RESULTS = 8;
 const POINTER_MOVE_THRESHOLD_PX = 1;
@@ -11,15 +13,18 @@ const SCROLL_DURATION_MS = 120;
 
 /**
  * Scrollable, keyboard- and pointer-navigable list of search results rendered
- * inside the Lumon overlay container using native GNOME Shell CSS classes
- * and smooth, interruptible Clutter height/scroll transitions.
+ * inside the Lumon overlay container using keyed incremental reconciliation,
+ * native GNOME Shell CSS classes, and smooth Clutter height/scroll transitions.
  */
 export class ResultList {
     constructor({onActivate} = {}) {
         this._onActivate = onActivate ?? null;
+        this._rowMap = new Map();
+        this._records = [];
         this._items = [];
-        this._rows = [];
-        this._selectedIndex = -1;
+        this._selectedKey = null;
+        this._lastSelectedIndex = -1;
+        this._manualSelection = false;
         this._lastPointerX = null;
         this._lastPointerY = null;
         this._heightAnimGen = 0;
@@ -64,29 +69,11 @@ export class ResultList {
     }
 
     get hasResults() {
-        return this._items.length > 0;
+        return this._records.length > 0;
     }
 
     get isVisible() {
         return this.actor ? this.actor.visible : false;
-    }
-
-    _matchesCurrentItems(nextItems) {
-        if (nextItems.length !== this._items.length)
-            return false;
-
-        for (let i = 0; i < nextItems.length; i++) {
-            const cur = this._items[i];
-            const next = nextItems[i];
-            if (cur.id !== next.id ||
-                cur.providerId !== next.providerId ||
-                cur.name !== next.name ||
-                cur.description !== next.description) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     _cancelClearing() {
@@ -107,11 +94,35 @@ export class ResultList {
         vadjustment.set_value(0);
     }
 
-    setResults(items) {
+    /**
+     * Incrementally reconciles rendered rows against incoming results using
+     * each item's composite (providerId, id) key to prevent flicker.
+     *
+     * @param {Array<object>} items Result items.
+     * @param {object} [options]
+     * @param {boolean} [options.isNewQuery=false] True on first publish for a new query.
+     * @param {boolean} [options.isPending=false] True while other providers are still running.
+     */
+    setResults(items, {isNewQuery = false, isPending = false} = {}) {
         if (!this.actor || !this._scrollView || !this._listBox)
             return;
 
-        if (!Array.isArray(items) || items.length === 0) {
+        const nextItems = dedupeItemsByKey(items);
+        if (nextItems.length === 0) {
+            this._destroyAllRows();
+            this._items = [];
+            this._records = [];
+            this._selectedKey = null;
+            this._lastSelectedIndex = -1;
+            this._manualSelection = false;
+            this._lastPointerX = null;
+            this._lastPointerY = null;
+
+            if (isPending) {
+                this._emptyLabel.hide();
+                return;
+            }
+
             this.showEmpty();
             return;
         }
@@ -120,36 +131,65 @@ export class ResultList {
         if (wasClearing)
             this._cancelClearing();
 
-        if (!wasClearing && this._matchesCurrentItems(items) && this._rows.length === items.length) {
-            this._items = items;
-            this._emptyLabel.hide();
-            this._scrollView.show();
-            this.actor.show();
-            if (this._selectedIndex < 0 || this._selectedIndex >= this._rows.length)
-                this.selectIndex(0, {scroll: true});
-            return;
+        const wasEmpty = this._records.length === 0 || !this._scrollView.visible;
+        const prevSelectedKey = this._selectedKey;
+        const nextKeySet = new Set(nextItems.map(item => item.key));
+
+        // Destroy only rows whose keys are no longer present.
+        for (const [key, record] of this._rowMap.entries()) {
+            if (!nextKeySet.has(key)) {
+                record.row.destroy();
+                this._rowMap.delete(key);
+            }
         }
 
-        this._destroyRows();
-        this._items = items;
-        this._lastPointerX = null;
-        this._lastPointerY = null;
-
-        for (let i = 0; i < items.length; i++) {
-            const row = this._createRow(items[i], i);
-            this._rows.push(row);
-            this._listBox.add_child(row);
+        // Reuse existing records or create new ones for newly arriving keys.
+        const nextRecords = [];
+        for (const item of nextItems) {
+            let record = this._rowMap.get(item.key);
+            if (record) {
+                this._updateRowRecord(record, item);
+            } else {
+                record = this._createRowRecord(item);
+                this._rowMap.set(item.key, record);
+                this._listBox.add_child(record.row);
+            }
+            nextRecords.push(record);
         }
 
-        this._resetScrollPosition();
+        // Reconcile child order without unnecessary reparenting.
+        for (let i = 0; i < nextRecords.length; i++) {
+            const desiredRow = nextRecords[i].row;
+            if (this._listBox.get_child_at_index(i) !== desiredRow)
+                this._listBox.set_child_at_index(desiredRow, i);
+        }
+
+        this._records = nextRecords;
+        this._items = nextItems;
+
+        const selection = resolveSelection({
+            items: nextItems,
+            currentSelectedKey: this._selectedKey,
+            manualSelection: this._manualSelection,
+            lastSelectedIndex: this._lastSelectedIndex,
+            isNewQuery,
+        });
+
+        this._applySelectionState(selection.selectedKey, selection.selectedIndex, selection.manualSelection);
 
         this._emptyLabel.hide();
-        this._scrollView.show();
-        this.actor.show();
-        this.selectIndex(0, {scroll: false});
+        if (!this._scrollView.visible)
+            this._scrollView.show();
+        if (!this.actor.visible)
+            this.actor.show();
+
+        // Preserve scroll position on incremental updates; only reset when
+        // transitioning from empty or switching to a different top result on a new query.
+        if (wasEmpty || (isNewQuery && selection.selectedKey !== prevSelectedKey && selection.selectedIndex === 0))
+            this._resetScrollPosition();
     }
 
-    _createRow(item, index) {
+    _createRowRecord(item) {
         // Keep track_hover false so Yaru-dark's :hover highlight cannot paint
         // a second active row underneath a stationary pointer while scrolling
         // or navigating with the keyboard. Selection is updated explicitly via
@@ -176,14 +216,6 @@ export class ResultList {
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        try {
-            const icon = item.createIcon?.(ICON_SIZE);
-            if (icon)
-                iconBin.set_child(icon);
-        } catch (e) {
-            console.warn(`[Lumon] Failed to create icon for "${item.id}": ${e}`);
-        }
-
         const textBox = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             style_class: 'lumon-result-text',
@@ -191,35 +223,43 @@ export class ResultList {
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        const title = new St.Label({
+        const titleLabel = new St.Label({
             text: item.name ?? item.id,
             style_class: 'list-search-result-title lumon-result-title',
             x_align: Clutter.ActorAlign.START,
         });
-        title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        textBox.add_child(title);
+        titleLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        textBox.add_child(titleLabel);
 
+        let descriptionLabel = null;
         if (item.description) {
-            const description = new St.Label({
-                text: item.description,
-                style_class: 'list-search-result-description lumon-result-description',
-                x_align: Clutter.ActorAlign.START,
-            });
-            description.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            textBox.add_child(description);
+            descriptionLabel = this._createDescriptionLabel(item.description);
+            textBox.add_child(descriptionLabel);
         }
 
         content.add_child(iconBin);
         content.add_child(textBox);
         row.set_child(content);
 
+        const record = {
+            key: item.key,
+            item,
+            row,
+            iconBin,
+            textBox,
+            titleLabel,
+            descriptionLabel,
+            iconSignature: null,
+            selected: false,
+        };
+
+        this._setRecordIcon(record, item);
+
         row.connect('clicked', () => {
             if (this._isClearing)
                 return;
 
-            const currentItem = this._items[index];
-            if (currentItem)
-                this._onActivate?.(currentItem);
+            this._onActivate?.(record.item);
         });
 
         row.connect('motion-event', (_actor, event) => {
@@ -235,31 +275,112 @@ export class ResultList {
             this._lastPointerX = x;
             this._lastPointerY = y;
 
-            if (moved && this._selectedIndex !== index)
-                this.selectIndex(index, {fromPointer: true, scroll: false});
+            if (moved && this._selectedKey !== record.key)
+                this.selectByKey(record.key, {fromPointer: true, scroll: false, isManual: true});
 
             return Clutter.EVENT_PROPAGATE;
         });
 
-        return row;
+        return record;
     }
 
-    selectIndex(index, {fromPointer = false, scroll = true} = {}) {
-        if (this._rows.length === 0) {
-            this._selectedIndex = -1;
+    _createDescriptionLabel(text) {
+        const label = new St.Label({
+            text,
+            style_class: 'list-search-result-description lumon-result-description',
+            x_align: Clutter.ActorAlign.START,
+        });
+        label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        return label;
+    }
+
+    _setRecordIcon(record, item) {
+        const nextSignature = item.iconSignature ?? item.key;
+        if (record.iconSignature === nextSignature && record.iconBin.get_child() !== null)
+            return;
+
+        record.iconBin.set_child(null);
+        record.iconSignature = nextSignature;
+
+        try {
+            const icon = item.createIcon?.(ICON_SIZE);
+            if (icon) {
+                record.iconBin.set_child(icon);
+                return;
+            }
+        } catch (e) {
+            console.warn(`[Lumon] Failed to create icon for provider "${item.providerId}": ${e}`);
+        }
+
+        record.iconBin.set_child(new St.Icon({
+            icon_name: 'system-search-symbolic',
+            icon_size: ICON_SIZE,
+            style_class: 'lumon-result-icon',
+        }));
+    }
+
+    _updateRowRecord(record, item) {
+        record.item = item;
+
+        const nextTitle = item.name ?? item.id;
+        if (record.titleLabel.get_text() !== nextTitle)
+            record.titleLabel.set_text(nextTitle);
+
+        const nextDescription = item.description ?? '';
+        if (nextDescription) {
+            if (record.descriptionLabel) {
+                if (record.descriptionLabel.get_text() !== nextDescription)
+                    record.descriptionLabel.set_text(nextDescription);
+            } else {
+                record.descriptionLabel = this._createDescriptionLabel(nextDescription);
+                record.textBox.add_child(record.descriptionLabel);
+            }
+        } else if (record.descriptionLabel) {
+            record.descriptionLabel.destroy();
+            record.descriptionLabel = null;
+        }
+
+        this._setRecordIcon(record, item);
+    }
+
+    _applySelectionState(selectedKey, selectedIndex, manualSelection) {
+        this._selectedKey = selectedKey;
+        this._lastSelectedIndex = selectedIndex;
+        this._manualSelection = manualSelection;
+
+        for (const record of this._records) {
+            const shouldSelect = record.key === selectedKey;
+            if (record.selected === shouldSelect)
+                continue;
+
+            record.selected = shouldSelect;
+            if (shouldSelect)
+                record.row.add_style_pseudo_class('selected');
+            else
+                record.row.remove_style_pseudo_class('selected');
+        }
+    }
+
+    selectByKey(key, {fromPointer = false, scroll = true, isManual = true} = {}) {
+        const index = this._records.findIndex(record => record.key === key);
+        if (index < 0)
+            return;
+
+        this.selectIndex(index, {fromPointer, scroll, isManual});
+    }
+
+    selectIndex(index, {fromPointer = false, scroll = true, isManual = true} = {}) {
+        if (this._records.length === 0) {
+            this._selectedKey = null;
+            this._lastSelectedIndex = -1;
+            this._manualSelection = false;
             return;
         }
 
-        const clamped = Math.max(0, Math.min(index, this._rows.length - 1));
+        const clamped = Math.max(0, Math.min(index, this._records.length - 1));
+        const selectedKey = this._records[clamped].key;
 
-        for (let i = 0; i < this._rows.length; i++) {
-            if (i === clamped)
-                this._rows[i].add_style_pseudo_class('selected');
-            else
-                this._rows[i].remove_style_pseudo_class('selected');
-        }
-
-        this._selectedIndex = clamped;
+        this._applySelectionState(selectedKey, clamped, isManual);
 
         if (!fromPointer) {
             this._lastPointerX = null;
@@ -271,25 +392,28 @@ export class ResultList {
     }
 
     selectNext() {
-        if (this._rows.length === 0)
+        if (this._records.length === 0)
             return;
 
-        const next = (this._selectedIndex + 1) % this._rows.length;
-        this.selectIndex(next, {fromPointer: false, scroll: true});
+        const currentIndex = this._records.findIndex(r => r.key === this._selectedKey);
+        const next = (currentIndex + 1) % this._records.length;
+        this.selectIndex(next, {fromPointer: false, scroll: true, isManual: true});
     }
 
     selectPrevious() {
-        if (this._rows.length === 0)
+        if (this._records.length === 0)
             return;
 
-        const prev = this._selectedIndex <= 0
-            ? this._rows.length - 1
-            : this._selectedIndex - 1;
-        this.selectIndex(prev, {fromPointer: false, scroll: true});
+        const currentIndex = this._records.findIndex(r => r.key === this._selectedKey);
+        const prev = currentIndex <= 0
+            ? this._records.length - 1
+            : currentIndex - 1;
+        this.selectIndex(prev, {fromPointer: false, scroll: true, isManual: true});
     }
 
     _ensureSelectedVisible() {
-        const row = this._rows[this._selectedIndex];
+        const record = this._selectedKey ? this._rowMap.get(this._selectedKey) : null;
+        const row = record?.row;
         const vadjustment = this._scrollView?.vadjustment;
         if (!row || !vadjustment || vadjustment.page_size <= 0)
             return;
@@ -329,10 +453,10 @@ export class ResultList {
     }
 
     getSelectedItem() {
-        if (this._selectedIndex < 0 || this._selectedIndex >= this._items.length)
+        if (!this._selectedKey)
             return null;
 
-        return this._items[this._selectedIndex];
+        return this._rowMap.get(this._selectedKey)?.item ?? null;
     }
 
     _animateHeightTo(targetHeight, animate) {
@@ -387,17 +511,17 @@ export class ResultList {
 
         let targetHeight = 0;
 
-        if (this._scrollView.visible && this._rows.length > 0) {
+        if (this._scrollView.visible && this._records.length > 0) {
             const listThemeNode = this._listBox.peek_theme_node();
             const spacing = listThemeNode ? listThemeNode.get_length('spacing') : 0;
             const listVertPad = listThemeNode ? listThemeNode.get_vertical_padding() : 0;
             const listHorizPad = listThemeNode ? listThemeNode.get_horizontal_padding() : 0;
             const innerWidth = Math.max(0, width - listHorizPad);
 
-            const visibleCount = Math.min(this._rows.length, MAX_VISIBLE_RESULTS);
+            const visibleCount = Math.min(this._records.length, MAX_VISIBLE_RESULTS);
             let desiredScrollHeight = listVertPad;
             for (let i = 0; i < visibleCount; i++) {
-                const [, natHeight] = this._rows[i].get_preferred_height(innerWidth);
+                const [, natHeight] = this._records[i].row.get_preferred_height(innerWidth);
                 desiredScrollHeight += natHeight;
                 if (i > 0)
                     desiredScrollHeight += spacing;
@@ -428,9 +552,12 @@ export class ResultList {
             this._cancelClearing();
 
         this._resetScrollPosition();
-        this._destroyRows();
+        this._destroyAllRows();
         this._items = [];
-        this._selectedIndex = -1;
+        this._records = [];
+        this._selectedKey = null;
+        this._lastSelectedIndex = -1;
+        this._manualSelection = false;
         this._lastPointerX = null;
         this._lastPointerY = null;
 
@@ -444,12 +571,15 @@ export class ResultList {
         this._isClearing = false;
         this._targetHeight = 0;
         this._items = [];
-        this._selectedIndex = -1;
+        this._records = [];
+        this._selectedKey = null;
+        this._lastSelectedIndex = -1;
+        this._manualSelection = false;
         this._lastPointerX = null;
         this._lastPointerY = null;
 
         this._scrollView?.vadjustment?.remove_transition('value');
-        this._destroyRows();
+        this._destroyAllRows();
 
         if (this._scrollView) {
             this._scrollView.set_height(-1);
@@ -474,7 +604,9 @@ export class ResultList {
 
         const animGen = ++this._heightAnimGen;
         this._items = [];
-        this._selectedIndex = -1;
+        this._selectedKey = null;
+        this._lastSelectedIndex = -1;
+        this._manualSelection = false;
         this._lastPointerX = null;
         this._lastPointerY = null;
 
@@ -501,10 +633,11 @@ export class ResultList {
         this._finishClear();
     }
 
-    _destroyRows() {
-        for (const row of this._rows)
-            row.destroy();
-        this._rows = [];
+    _destroyAllRows() {
+        for (const record of this._rowMap.values())
+            record.row.destroy();
+        this._rowMap.clear();
+        this._records = [];
     }
 
     destroy() {
