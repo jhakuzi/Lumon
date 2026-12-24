@@ -21,7 +21,9 @@ check:
 	python3 -c 'import json; json.load(open("metadata.json", encoding="utf-8"))'
 	python3 -c 'import xml.etree.ElementTree as ET; root = ET.parse("$(ICON_FILE)").getroot(); assert root.tag.endswith("svg") and root.attrib.get("viewBox") == "0 0 512 512"'
 	glib-compile-schemas --strict --dry-run $(SCHEMA_DIR)
-	@bash -n scripts/dev.sh scripts/doctor.sh scripts/logs.sh
+	@for s in scripts/dev.sh scripts/doctor.sh scripts/logs.sh; do \
+		bash -n "$$s" || exit 1; \
+	done
 	@if command -v node >/dev/null 2>&1; then \
 		for f in $(JS_FILES) scripts/prefs.js tests/run_tests.js; do \
 			node --input-type=module --check < "$$f" || exit 1; \

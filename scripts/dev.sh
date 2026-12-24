@@ -138,7 +138,19 @@ cleanup() {
     stop_owned_session
 
     if is_safe_dev_root "${DEV_ROOT:-}" "${BUILD_PARENT:-}"; then
-        rm -rf -- "$DEV_ROOT"
+        # Retry briefly in case a compositor worker thread (e.g. Mesa shader cache)
+        # creates a cache entry just as the session exits.
+        local attempt=0
+        while [ "$attempt" -lt 10 ]; do
+            if rm -rf -- "$DEV_ROOT" 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+            attempt=$((attempt + 1))
+        done
+        if [ -e "$DEV_ROOT" ]; then
+            rm -rf -- "$DEV_ROOT"
+        fi
     fi
 }
 
