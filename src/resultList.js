@@ -184,6 +184,7 @@ export class ResultList {
 
         if (this._vscroll) {
             this._vscroll.set_opacity(0);
+            this._setScrollbarReactive(false);
             this._vscrollDragStartId = this._vscroll.connect('scroll-start', () => {
                 this._pinScrollToDefault = false;
                 this._pendingKeepSelectionVisible = false;
@@ -251,9 +252,22 @@ export class ResultList {
         return Clutter.EVENT_PROPAGATE;
     }
 
+    _setScrollbarReactive(reactive) {
+        if (!this._vscroll)
+            return;
+
+        this._vscroll.set_reactive(reactive);
+        for (const child of this._vscroll.get_children())
+            child.set_reactive(reactive);
+    }
+
     _applyScrollbarVisibility(visible, animate) {
         if (!this._vscroll)
             return;
+
+        // Toggle reactivity alongside visibility so an invisible or fading-out
+        // overlay scrollbar never swallows clicks on the trailing edge of rows.
+        this._setScrollbarReactive(visible);
 
         const targetOpacity = visible ? 255 : 0;
         const activeTransition = typeof this._vscroll.get_transition === 'function'
