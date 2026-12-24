@@ -210,7 +210,7 @@ export class ProviderRegistry {
             gnomeSettings: {
                 disableExternal: gnomeDisableExternal,
                 disabled: [],
-                enabled: this._gnomeRemotePool.keys ? Array.from(this._gnomeRemotePool.keys()) : [],
+                enabled: Array.from(this._gnomeRemotePool.keys()),
                 sortOrder: gnomeSortOrder,
             },
             lumonSettings: {

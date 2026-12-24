@@ -362,13 +362,6 @@ export class RunnerOverlay {
         }
     }
 
-    _releaseGrab() {
-        return this._state.releaseGrab({
-            onDisconnectRevoked: (grab, id) => this._disconnectGrabRevoked(grab, id),
-            onReleaseGrab: grab => this._popModalGrab(grab),
-        });
-    }
-
     _getContainerChrome(width) {
         let node = null;
         if (this._container) {
@@ -600,13 +593,6 @@ export class RunnerOverlay {
         });
     }
 
-    toggle() {
-        if (this.isOpen)
-            this.close();
-        else
-            this.open();
-    }
-
     reposition() {
         if (!this.isOpen)
             return;
@@ -630,7 +616,10 @@ export class RunnerOverlay {
         };
 
         safe('close', () => this.close(true));
-        safe('grab release', () => this._releaseGrab());
+        safe('grab release', () => this._state.releaseGrab({
+            onDisconnectRevoked: (grab, id) => this._disconnectGrabRevoked(grab, id),
+            onReleaseGrab: grab => this._popModalGrab(grab),
+        }));
 
         const backdrop = this._backdrop;
         const capturedEventId = this._capturedEventId;

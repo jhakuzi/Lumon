@@ -2,6 +2,7 @@
  * Pure, GI-free search provider configuration helpers shared by the GNOME Shell
  * runtime, GTK4/Libadwaita preferences UI, and automated GJS test suite.
  */
+import {runBatchedSettings} from '../positionMath.js';
 
 export const DEFAULT_MAX_RESULTS_PER_PROVIDER = 5;
 export const MIN_RESULTS_PER_PROVIDER = 1;
@@ -262,29 +263,10 @@ export function resetAllLumonSettings(settings) {
         return [];
 
     const keys = settings.settings_schema?.list_keys?.() ?? [];
-    const canClone =
-        typeof settings.constructor?.new_full === 'function' &&
-        settings.settings_schema &&
-        settings.backend;
-
-    if (!canClone) {
+    runBatchedSettings(settings, target => {
         for (const key of keys)
-            settings.reset(key);
-        return keys;
-    }
-
-    const batch = settings.constructor.new_full(
-        settings.settings_schema,
-        settings.backend,
-        settings.path ?? null,
-    );
-    batch.delay();
-    try {
-        for (const key of keys)
-            batch.reset(key);
-    } finally {
-        batch.apply();
-    }
+            target.reset(key);
+    });
 
     return keys;
 }

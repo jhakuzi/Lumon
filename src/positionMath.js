@@ -19,8 +19,6 @@ export const DEFAULT_ANCHOR = 'top-center';
 export const BASE_MARGIN_PX = 16;
 export const MIN_USABLE_RESULTS_PX = 56;
 export const DEFAULT_EDGE_MARGIN_PERCENT = 15;
-export const MIN_EDGE_MARGIN_PERCENT = 0;
-export const MAX_EDGE_MARGIN_PERCENT = 40;
 
 export const POSITION_SETTING_KEYS = [
     'monitor-mode',
@@ -422,8 +420,10 @@ export function runBatchedSettings(settings, mutate) {
     batch.delay();
     try {
         mutate(batch);
-    } finally {
         batch.apply();
+    } catch (e) {
+        batch.revert();
+        throw e;
     }
 }
 

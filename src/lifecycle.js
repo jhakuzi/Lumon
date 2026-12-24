@@ -141,21 +141,17 @@ export class ExtensionLifecycle {
         this._overlay.open();
     }
 
+    _teardownProp(prop, label, method) {
+        const target = this[prop];
+        this[prop] = null;
+        if (target)
+            this._safeCleanup(label, () => target[method]());
+    }
+
     disable() {
-        const dbusPreview = this._dbusPreview;
-        this._dbusPreview = null;
-        if (dbusPreview)
-            this._safeCleanup('preview D-Bus interface', () => dbusPreview.unexport());
-
-        const keybindings = this._keybindings;
-        this._keybindings = null;
-        if (keybindings)
-            this._safeCleanup('keybindings', () => keybindings.disable());
-
-        const overlay = this._overlay;
-        this._overlay = null;
-        if (overlay)
-            this._safeCleanup('overlay', () => overlay.destroy());
+        this._teardownProp('_dbusPreview', 'preview D-Bus interface', 'unexport');
+        this._teardownProp('_keybindings', 'keybindings', 'disable');
+        this._teardownProp('_overlay', 'overlay', 'destroy');
 
         const prefixesChangedId = this._prefixesChangedId;
         this._prefixesChangedId = 0;
@@ -163,20 +159,9 @@ export class ExtensionLifecycle {
         if (prefixesChangedId && settings)
             this._safeCleanup('prefixes setting signal', () => settings.disconnect(prefixesChangedId));
 
-        const searchController = this._searchController;
-        this._searchController = null;
-        if (searchController)
-            this._safeCleanup('search controller', () => searchController.destroy());
-
-        const providerRegistry = this._providerRegistry;
-        this._providerRegistry = null;
-        if (providerRegistry)
-            this._safeCleanup('provider registry', () => providerRegistry.destroy());
-
-        const positioner = this._positioner;
-        this._positioner = null;
-        if (positioner)
-            this._safeCleanup('positioner', () => positioner.destroy());
+        this._teardownProp('_searchController', 'search controller', 'destroy');
+        this._teardownProp('_providerRegistry', 'provider registry', 'destroy');
+        this._teardownProp('_positioner', 'positioner', 'destroy');
 
         this._settings = null;
     }

@@ -19,37 +19,7 @@ import {
     watchProviderSources,
 } from './providerDiscovery.js';
 import {createProviderRow} from './providerRow.js';
-
-function bindIntSpinRow(settings, key, row, signalCleanups) {
-    let syncing = false;
-    const syncFromSettings = () => {
-        const value = settings.get_int(key);
-        if (Math.round(row.get_value()) !== value) {
-            syncing = true;
-            try {
-                row.set_value(value);
-            } finally {
-                syncing = false;
-            }
-        }
-    };
-
-    const rowChangedId = row.connect('notify::value', () => {
-        if (syncing)
-            return;
-        const value = Math.round(row.get_value());
-        if (settings.get_int(key) !== value)
-            settings.set_int(key, value);
-    });
-
-    const settingsChangedId = settings.connect(`changed::${key}`, syncFromSettings);
-    syncFromSettings();
-
-    signalCleanups.push(() => {
-        row.disconnect(rowChangedId);
-        settings.disconnect(settingsChangedId);
-    });
-}
+import {bindIntSpinRow} from './widgetUtils.js';
 
 export function buildLaunchPanelParams(panelId = 'search', platformData = {}) {
     return new GLib.Variant('(sava{sv})', [

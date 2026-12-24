@@ -170,15 +170,6 @@ export class Positioner {
     }
 
     /**
-     * Resolves the monitor where Lumon should be displayed.
-     *
-     * @returns {object|null} Monitor descriptor from Main.layoutManager, or null.
-     */
-    getTargetMonitor() {
-        return this._resolveMonitor()?.monitor ?? null;
-    }
-
-    /**
      * Computes scaled and clamped stage coordinates, expansion direction,
      * anchor-box geometry, and width for the overlay.
      *

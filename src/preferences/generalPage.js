@@ -4,53 +4,7 @@ import Gtk from 'gi://Gtk';
 
 import {presentShortcutDialog} from './shortcutDialog.js';
 import {matchesDefaultShortcut} from './shortcutUtils.js';
-
-function createShortcutLabel(accelerator, disabledText) {
-    if (typeof Adw.ShortcutLabel === 'function') {
-        return new Adw.ShortcutLabel({
-            accelerator: accelerator ?? '',
-            disabled_text: disabledText,
-            valign: Gtk.Align.CENTER,
-        });
-    }
-
-    return new Gtk.ShortcutLabel({
-        accelerator: accelerator ?? '',
-        disabled_text: disabledText,
-        valign: Gtk.Align.CENTER,
-    });
-}
-
-function bindIntSpinRow(settings, key, row, signalCleanups) {
-    let syncing = false;
-    const syncFromSettings = () => {
-        const value = settings.get_int(key);
-        if (Math.round(row.get_value()) !== value) {
-            syncing = true;
-            try {
-                row.set_value(value);
-            } finally {
-                syncing = false;
-            }
-        }
-    };
-
-    const rowChangedId = row.connect('notify::value', () => {
-        if (syncing)
-            return;
-        const value = Math.round(row.get_value());
-        if (settings.get_int(key) !== value)
-            settings.set_int(key, value);
-    });
-
-    const settingsChangedId = settings.connect(`changed::${key}`, syncFromSettings);
-    syncFromSettings();
-
-    signalCleanups.push(() => {
-        row.disconnect(rowChangedId);
-        settings.disconnect(settingsChangedId);
-    });
-}
+import {bindIntSpinRow, createShortcutLabel} from './widgetUtils.js';
 
 /**
  * Builds Lumon's native Libadwaita General preferences page.
@@ -79,6 +33,7 @@ export function createGeneralPage({settings, window, gettext: _}) {
     const shortcutLabel = createShortcutLabel(
         settings.get_strv('toggle-shortcut')[0] ?? '',
         _('Disabled'),
+        {valign: Gtk.Align.CENTER},
     );
 
     const resetButton = new Gtk.Button({

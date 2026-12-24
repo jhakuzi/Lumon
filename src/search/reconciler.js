@@ -4,6 +4,20 @@
  */
 
 /**
+ * Collapses line breaks and surrounding whitespace in provider-supplied text
+ * so result titles and descriptions remain single-line.
+ *
+ * @param {*} value Raw string or nullable metadata value.
+ * @returns {string}
+ */
+export function sanitizeSingleLine(value) {
+    if (value === null || value === undefined)
+        return '';
+
+    return String(value).replace(/\s*\r?\n+\s*/g, ' ').trim();
+}
+
+/**
  * Builds a collision-safe composite identity from a provider ID and result ID.
  *
  * @param {string} providerId Provider identifier.

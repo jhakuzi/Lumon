@@ -6,22 +6,7 @@ import {
     findShortcutConflict,
     validateShortcutInput,
 } from './shortcutUtils.js';
-
-function createShortcutLabel(accelerator, disabledText) {
-    if (typeof Adw.ShortcutLabel === 'function') {
-        return new Adw.ShortcutLabel({
-            accelerator: accelerator ?? '',
-            disabled_text: disabledText,
-            halign: Gtk.Align.CENTER,
-        });
-    }
-
-    return new Gtk.ShortcutLabel({
-        accelerator: accelerator ?? '',
-        disabled_text: disabledText,
-        halign: Gtk.Align.CENTER,
-    });
-}
+import {createShortcutLabel} from './widgetUtils.js';
 
 /**
  * Presents a native modal Adw.Dialog for recording a new global shortcut.
@@ -83,6 +68,7 @@ export function presentShortcutDialog({
     const previewLabel = createShortcutLabel(
         currentShortcuts[0] ?? '',
         _('Disabled'),
+        {halign: Gtk.Align.CENTER},
     );
 
     const feedbackLabel = new Gtk.Label({

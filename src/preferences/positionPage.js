@@ -15,6 +15,7 @@ import {
     runBatchedSettings,
 } from '../positionMath.js';
 import {presentPositionPreviewDialog} from './positionPreviewDialog.js';
+import {bindIntSpinRow} from './widgetUtils.js';
 
 const PREVIEW_DBUS_NAME = 'org.gnome.Shell';
 const PREVIEW_DBUS_PATH = '/org/gnome/Shell/Extensions/Lumon';
@@ -89,37 +90,6 @@ function enumerateConnectedMonitors() {
     });
 
     return {listModel, monitors};
-}
-
-function bindIntSpinRow(settings, key, row, signalCleanups) {
-    let syncing = false;
-    const syncFromSettings = () => {
-        const value = settings.get_int(key);
-        if (Math.round(row.get_value()) !== value) {
-            syncing = true;
-            try {
-                row.set_value(value);
-            } finally {
-                syncing = false;
-            }
-        }
-    };
-
-    const rowChangedId = row.connect('notify::value', () => {
-        if (syncing)
-            return;
-        const value = Math.round(row.get_value());
-        if (settings.get_int(key) !== value)
-            settings.set_int(key, value);
-    });
-
-    const settingsChangedId = settings.connect(`changed::${key}`, syncFromSettings);
-    syncFromSettings();
-
-    signalCleanups.push(() => {
-        row.disconnect(rowChangedId);
-        settings.disconnect(settingsChangedId);
-    });
 }
 
 function callLivePreview(callback) {

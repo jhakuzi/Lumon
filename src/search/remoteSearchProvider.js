@@ -6,16 +6,9 @@ import {
     DEFAULT_MAX_RESULTS_PER_PROVIDER,
     clampMaxResultsPerProvider,
 } from './providerConfig.js';
-import {makeResultKey} from './reconciler.js';
+import {makeResultKey, sanitizeSingleLine} from './reconciler.js';
 
 const REQUEST_TIMEOUT_MS = 2500;
-
-function sanitizeSingleLine(value) {
-    if (value === null || value === undefined)
-        return '';
-
-    return String(value).replace(/\s*\r?\n+\s*/g, ' ').trim();
-}
 
 /**
  * Isolated adapter around a GNOME Shell 51 RemoteSearchProvider /

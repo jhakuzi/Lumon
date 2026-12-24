@@ -19,14 +19,6 @@ export class OverlayState {
         return this._isOpen;
     }
 
-    get openSeq() {
-        return this._openSeq;
-    }
-
-    get grab() {
-        return this._grab;
-    }
-
     get acceptInput() {
         return this._acceptInput;
     }

@@ -4,16 +4,9 @@ import St from 'gi://St';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 import * as AppDisplay from 'resource:///org/gnome/shell/ui/appDisplay.js';
 
-import {makeResultKey} from './reconciler.js';
+import {makeResultKey, sanitizeSingleLine} from './reconciler.js';
 
 const MAX_DISPLAY_RESULTS = 10;
-
-function sanitizeSingleLine(value) {
-    if (value === null || value === undefined)
-        return '';
-
-    return String(value).replace(/\s*\r?\n+\s*/g, ' ').trim();
-}
 
 /**
  * Isolated adapter around GNOME Shell 51's native AppSearchProvider,
