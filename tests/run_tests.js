@@ -66,6 +66,7 @@ import {
     getCurrentUid,
     scanRemoteProviders,
 } from '../src/preferences/providerDiscovery.js';
+import {buildLaunchPanelParams} from '../src/preferences/searchPage.js';
 import {ExtensionLifecycle} from '../src/lifecycle.js';
 import {OverlayState} from '../src/overlayState.js';
 import {SearchController} from '../src/search/searchController.js';
@@ -3363,6 +3364,24 @@ ObjectPath=/org/example/EmptyBus/SearchProvider
                 // Ignore cleanup error.
             }
         }
+    });
+
+    await runTest('buildLaunchPanelParams encodes (sav) directly inside av for ActivateAction (LUM-023)', () => {
+        const params = buildLaunchPanelParams('search', {
+            'activation-token': new GLib.Variant('s', 'test-token-123'),
+        });
+        assertEqual(params.get_type_string(), '(sava{sv})', 'outer signature must match ActivateAction');
+        assertEqual(params.get_child_value(0).deepUnpack(), 'launch-panel', 'action name');
+
+        const av = params.get_child_value(1);
+        assertEqual(av.n_children(), 1, 'exactly one action parameter');
+
+        const inner = av.get_child_value(0).get_variant();
+        assertEqual(inner.get_type_string(), '(sav)', 'parameter must not be double-wrapped in v');
+        assertEqual(inner.deepUnpack(), ['search', []], 'panel id and empty parameter array');
+
+        const platformData = params.get_child_value(2).deepUnpack();
+        assertEqual(platformData['activation-token'].deepUnpack(), 'test-token-123', 'activation-token round-trips');
     });
 }
 

@@ -51,6 +51,14 @@ function bindIntSpinRow(settings, key, row, signalCleanups) {
     });
 }
 
+export function buildLaunchPanelParams(panelId = 'search', platformData = {}) {
+    return new GLib.Variant('(sava{sv})', [
+        'launch-panel',
+        [new GLib.Variant('(sav)', [panelId, []])],
+        platformData,
+    ]);
+}
+
 function openGnomeSearchSettings(window, onFailure) {
     const launchSubprocessFallback = () => {
         const binary = GLib.find_program_in_path('gnome-control-center');
@@ -89,12 +97,7 @@ function openGnomeSearchSettings(window, onFailure) {
         // Proceed without activation token if unavailable.
     }
 
-    const panelVariant = new GLib.Variant('v', new GLib.Variant('(sav)', ['search', []]));
-    const params = new GLib.Variant('(sava{sv})', [
-        'launch-panel',
-        [panelVariant],
-        platformData,
-    ]);
+    const params = buildLaunchPanelParams('search', platformData);
 
     Gio.DBus.session.call(
         'org.gnome.Settings',
