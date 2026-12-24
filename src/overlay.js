@@ -53,20 +53,22 @@ export class RunnerOverlay {
             y: 0,
         });
 
-        // Anchor box lets Clutter align the runner container to START (downward
-        // expansion) or END (upward expansion) with zero per-frame coordinate math.
+        // St.Bin uses Clutter.BinLayout, which aligns its *child* (_container)
+        // using the child's x_expand/y_expand/x_align/y_align properties.
         // Leave clip_to_allocation off on both _anchorBox and _container so the
         // container's rounded box-shadow is never clipped.
         this._anchorBox = new St.Bin({
             reactive: false,
-            x_align: Clutter.ActorAlign.FILL,
-            y_align: Clutter.ActorAlign.START,
         });
 
         this._container = new St.BoxLayout({
             style_class: 'search-section-content lumon-container',
             orientation: Clutter.Orientation.VERTICAL,
             reactive: true,
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.START,
         });
 
         this._entry = new St.Entry({
@@ -406,8 +408,8 @@ export class RunnerOverlay {
         }
 
         this._expandDirection = next;
-        if (this._anchorBox) {
-            this._anchorBox.y_align = next === 'up'
+        if (this._container) {
+            this._container.y_align = next === 'up'
                 ? Clutter.ActorAlign.END
                 : Clutter.ActorAlign.START;
         }
