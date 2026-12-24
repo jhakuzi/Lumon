@@ -1,5 +1,6 @@
 import GLib from 'gi://GLib';
 
+import {executeActivation} from '../src/search/activation.js';
 import {LayoutStabilizer} from '../src/search/layoutStabilizer.js';
 import {
     dedupeItemsByKey,
@@ -652,6 +653,248 @@ async function main() {
         stabilizer.destroy();
         clock.advanceBy(500);
         assertEqual(applied.length, countBeforeDestroy, 'destroyed stabilizer must not emit');
+    });
+
+    await runTest('executeActivation activates default and manual selections after closing', () => {
+        const order = [];
+        let isOpen = true;
+        let isActivating = false;
+
+        const defaultItem = {
+            ...makeItem('applications', 'firefox.desktop', 'Firefox'),
+            querySeq: 3,
+            activate: () => order.push('activate:firefox'),
+        };
+        const manualItem = {
+            ...makeItem('settings', 'bluetooth', 'Bluetooth'),
+            querySeq: 3,
+            activate: () => order.push('activate:bluetooth'),
+        };
+
+        const runDefault = executeActivation({
+            item: defaultItem,
+            isOpen,
+            isActivating,
+            expectedQuerySeq: 3,
+            onBeforeClose: () => {
+                isActivating = true;
+                order.push('beforeClose');
+            },
+            onClose: () => {
+                isOpen = false;
+                order.push('close');
+            },
+            onAfterActivate: () => {
+                isActivating = false;
+                order.push('after');
+            },
+        });
+        assert(runDefault, 'default selection must activate');
+        assertEqual(order, ['beforeClose', 'close', 'activate:firefox', 'after'],
+            'close/grab release must run before native activation');
+
+        // Manual selection on reopened overlay.
+        order.length = 0;
+        isOpen = true;
+        const runManual = executeActivation({
+            item: manualItem,
+            isOpen,
+            isActivating,
+            expectedQuerySeq: 3,
+            onBeforeClose: () => {
+                isActivating = true;
+            },
+            onClose: () => {
+                isOpen = false;
+                order.push('close');
+            },
+            onAfterActivate: () => {
+                isActivating = false;
+            },
+        });
+        assert(runManual, 'manual selection must activate');
+        assertEqual(order, ['close', 'activate:bluetooth'],
+            'manual selection must invoke the selected item');
+    });
+
+    await runTest('executeActivation rejects empty, closed, and stale querySeq items', () => {
+        let called = 0;
+        let closed = 0;
+        const staleItem = {
+            ...makeItem('applications', 'old.desktop', 'Old'),
+            querySeq: 1,
+            activate: () => called++,
+        };
+
+        assertEqual(executeActivation({
+            item: null,
+            isOpen: true,
+            expectedQuerySeq: 2,
+            onClose: () => closed++,
+        }), false, 'empty selection must do nothing');
+
+        assertEqual(executeActivation({
+            item: staleItem,
+            isOpen: true,
+            expectedQuerySeq: 2,
+            onClose: () => closed++,
+        }), false, 'stale querySeq handover item must be rejected');
+
+        assertEqual(executeActivation({
+            item: {...staleItem, querySeq: 2},
+            isOpen: false,
+            expectedQuerySeq: 2,
+            onClose: () => closed++,
+        }), false, 'closed overlay must not activate');
+
+        assertEqual(called, 0, 'rejected items must never invoke activate');
+        assertEqual(closed, 0, 'rejected items must not close overlay');
+    });
+
+    await runTest('executeActivation prevents duplicate and re-entrant activations', () => {
+        let activations = 0;
+        let isOpen = true;
+        let isActivating = false;
+
+        const item = {
+            ...makeItem('applications', 'app.desktop', 'App'),
+            querySeq: 5,
+            activate: () => {
+                activations++;
+                // Attempt re-entrant duplicate activation while inside callback.
+                const dup = executeActivation({
+                    item,
+                    isOpen: true,
+                    isActivating,
+                    expectedQuerySeq: 5,
+                });
+                assertEqual(dup, false, 're-entrant activation must be blocked');
+            },
+        };
+
+        assert(executeActivation({
+            item,
+            isOpen,
+            isActivating,
+            expectedQuerySeq: 5,
+            onBeforeClose: () => {
+                isActivating = true;
+            },
+            onClose: () => {
+                isOpen = false;
+            },
+            onAfterActivate: () => {
+                isActivating = false;
+            },
+        }), 'initial activation should succeed');
+
+        assertEqual(activations, 1, 'activation must run strictly once');
+        assertEqual(isActivating, false, 'activation flag must reset after completion');
+
+        // Second attempt after close must be ignored.
+        assertEqual(executeActivation({
+            item,
+            isOpen,
+            isActivating,
+            expectedQuerySeq: 5,
+        }), false, 'post-close duplicate activation must be blocked');
+        assertEqual(activations, 1, 'total activations must remain 1');
+    });
+
+    await runTest('SearchController attaches querySeq and emits updated clipboardText snapshots', async () => {
+        const events = [];
+        let value = '4';
+        const calc = {
+            id: 'calculator',
+            isRemote: true,
+            async search() {
+                return {
+                    ids: ['expr'],
+                    items: [{
+                        ...makeItem('calculator', 'expr', 'Result'),
+                        description: `= ${value}`,
+                        clipboardText: value,
+                        activate: () => value,
+                    }],
+                };
+            },
+        };
+
+        const controller = new SearchController([calc], {
+            onResults: payload => events.push(payload),
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 0});
+
+        controller.search('2+2');
+        await delay(20);
+        const firstSeq = controller.currentQuerySeq;
+        assertEqual(events[0].items[0].querySeq, firstSeq, 'published item must carry querySeq');
+        assertEqual(events[0].items[0].clipboardText, '4');
+
+        value = '500';
+        controller.search('125*4');
+        await delay(20);
+        const secondSeq = controller.currentQuerySeq;
+        assert(secondSeq !== firstSeq, 'new query must advance querySeq');
+        assertEqual(events[1].items[0].querySeq, secondSeq, 'new item must carry new querySeq');
+        assertEqual(events[1].items[0].clipboardText, '500', 'updated clipboardText must not be suppressed');
+        controller.destroy();
+    });
+
+    await runTest('SearchController pending remote provider does not block or break local activation', async () => {
+        const events = [];
+        let remoteCancelled = false;
+        let activated = null;
+
+        const local = {
+            id: 'applications',
+            isRemote: false,
+            async search(terms) {
+                return {
+                    ids: ['firefox.desktop'],
+                    items: [{
+                        ...makeItem('applications', 'firefox.desktop', 'Firefox'),
+                        activate: () => {
+                            activated = terms.join(' ');
+                        },
+                    }],
+                };
+            },
+        };
+        const slowRemote = {
+            id: 'nautilus',
+            isRemote: true,
+            async search(_terms, cancellable) {
+                cancellable.connect(() => {
+                    remoteCancelled = true;
+                });
+                await delay(80);
+                return {ids: ['f1'], items: [makeItem('nautilus', 'f1', 'File')]};
+            },
+        };
+
+        const controller = new SearchController([local, slowRemote], {
+            onResults: payload => events.push(payload),
+        }, {remoteDebounceMs: 0, remoteAggregateMs: 0});
+
+        controller.search('fire');
+        await delay(15);
+        assertEqual(events[0].isPending, true, 'remote provider should still be pending');
+
+        const localItem = events[0].items[0];
+        const didActivate = executeActivation({
+            item: localItem,
+            isOpen: true,
+            isActivating: false,
+            expectedQuerySeq: controller.currentQuerySeq,
+            onClose: () => controller.cancel(),
+        });
+        assert(didActivate, 'local result must activate while remote is pending');
+        assert(remoteCancelled, 'closing during activation must cancel pending remote provider');
+        assertEqual(activated, 'fire', 'captured activation callback must still run cleanly after cancel');
+
+        await delay(90);
+        assertEqual(events.length, 1, 'cancelled slow remote must not emit after activation');
+        controller.destroy();
     });
 }
 

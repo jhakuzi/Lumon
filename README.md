@@ -17,7 +17,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 
 ### Phase 2 — Native Application Search
 - Isolated adapter around GNOME Shell 51's `AppDisplay.AppSearchProvider`, `Shell.AppSystem`, and `SystemActions.getDefault()` — reusing native search, ranking, Flatpak support, visibility/parental-control filtering, and system actions with no separate index.
-- Safe native activation: captures the activation handler before releasing Lumon's modal grab and closing, then invokes `app.activate()` or `SystemActions.activateAction(id)` without ever calling `createResultObject()` or touching `Main.overview`.
+- Safe native activation ([activation.js](src/search/activation.js)): connects natively to `St.Entry`'s `clutter_text` `activate` signal (matching GNOME Shell 51's `searchController.js` so `Return`, `KP_Enter`, and `ISO_Enter` work reliably while preserving IME composition and text editing), validates the active query generation (`querySeq`), prevents duplicate/re-entrant activation, releases Lumon's modal grab and closes first, and then invokes `app.activate()`, `SystemActions.activateAction(id)`, or `RemoteSearchProvider.activateResult()` without ever calling `createResultObject()` or touching `Main.overview`.
 
 ### Phase 2.1 — Visual & Motion Polish
 - Rounded-rectangle search entry (`9px` radius scoped strictly to `.lumon-container .lumon-search-entry` across normal, hover, focus, and insensitive states) matching GNOME Settings while preserving native Yaru-dark focus borders and colors.
@@ -83,6 +83,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
     ├── positioning.js                                    # Monitor/work-area geometry & clamping
     ├── resultList.js                                     # Keyed reconciliation, scroll, transitions
     └── search/
+        ├── activation.js                                 # Query-validated single-shot activation guard
         ├── appSearchProvider.js                          # GNOME 51 AppSearchProvider adapter
         ├── layoutStabilizer.js                           # Asymmetric height stabilization timer
         ├── providerRegistry.js                           # Dynamic GNOME search provider registry

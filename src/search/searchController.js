@@ -4,13 +4,14 @@ import GLib from 'gi://GLib';
 const DEFAULT_REMOTE_DEBOUNCE_MS = 75;
 const DEFAULT_REMOTE_AGGREGATE_MS = 40;
 
-function buildSnapshotSignature(query, isPending, items) {
+function buildSnapshotSignature(query, querySeq, isPending, items) {
     const entries = items.map(item => [
         item.key ?? `${item.providerId ?? ''}:${item.id ?? ''}`,
         item.name ?? '',
         item.description ?? '',
+        item.clipboardText ?? '',
     ]);
-    return JSON.stringify([query, Boolean(isPending), entries]);
+    return JSON.stringify([query, querySeq, Boolean(isPending), entries]);
 }
 
 /**
@@ -54,6 +55,10 @@ export class SearchController {
         this._debounceSourceId = 0;
         this._flushSourceId = 0;
         this._destroyed = false;
+    }
+
+    get currentQuerySeq() {
+        return this._querySeq;
     }
 
     /**
@@ -311,11 +316,16 @@ export class SearchController {
                 continue;
 
             for (const item of bucket)
-                items.push(item);
+                items.push({...item, querySeq: this._querySeq});
         }
 
         const isPending = this._pendingProviders.size > 0;
-        const signature = buildSnapshotSignature(this._currentQuery, isPending, items);
+        const signature = buildSnapshotSignature(
+            this._currentQuery,
+            this._querySeq,
+            isPending,
+            items,
+        );
         if (this._hasPublishedForCurrentQuery && signature === this._lastPublishedSignature)
             return;
 

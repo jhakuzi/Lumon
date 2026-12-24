@@ -5,6 +5,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResultList} from './resultList.js';
+import {executeActivation} from './search/activation.js';
 
 const OPEN_DURATION_MS = 150;
 const CLOSE_DURATION_MS = 120;
@@ -29,6 +30,7 @@ export class RunnerOverlay {
         this._lastGeom = null;
         this._collapsedHeight = 0;
         this._openSeq = 0;
+        this._activating = false;
 
         this._backdrop = new St.Widget({
             style_class: 'lumon-backdrop',
@@ -82,6 +84,16 @@ export class RunnerOverlay {
         this._entryKeyPressId = this._entry.clutter_text.connect(
             'key-press-event',
             (_actor, event) => this._onKeyPressEvent(event),
+        );
+
+        // St.Entry's internal Clutter.Text handles Return/KP_Enter/ISO_Enter
+        // via Clutter.KeyController before key-press-event handlers run,
+        // emitting 'activate' and stopping propagation. Connect natively here
+        // (matching GNOME Shell's own searchController.js) so Enter activation
+        // works reliably while preserving IME composition and text editing.
+        this._entryActivateId = this._entry.clutter_text.connect(
+            'activate',
+            () => this._activateSelectedResult(),
         );
 
         this._entryTextChangedId = this._entry.clutter_text.connect(
@@ -146,33 +158,45 @@ export class RunnerOverlay {
             return Clutter.EVENT_PROPAGATE;
         }
 
-        if (keySymbol === Clutter.KEY_Return || keySymbol === Clutter.KEY_KP_Enter) {
-            const selected = this._resultList?.getSelectedItem();
-            if (selected)
-                this._activateResult(selected);
+        if (keySymbol === Clutter.KEY_Return ||
+            keySymbol === Clutter.KEY_KP_Enter ||
+            keySymbol === Clutter.KEY_ISO_Enter) {
+            this._activateSelectedResult();
             return Clutter.EVENT_STOP;
         }
 
         return Clutter.EVENT_PROPAGATE;
     }
 
+    _activateSelectedResult() {
+        if (!this._isOpen || !this._resultList)
+            return false;
+
+        const selected = this._resultList.getSelectedItem();
+        return selected ? this._activateResult(selected) : false;
+    }
+
     _activateResult(item) {
-        if (!item)
-            return;
-
-        // Capture activation callback before closing so search cancellation
-        // cannot invalidate the selected result's handler or terms.
-        const activate = item.activate;
-
-        // Release Lumon's modal grab and close before activating the target so
-        // focus/confirmation dialogs work natively and input is never blocked.
-        this.close(true, false);
-
-        try {
-            activate?.();
-        } catch (e) {
-            console.error(`[Lumon] Failed to activate result from "${item.providerId}": ${e}`);
-        }
+        return executeActivation({
+            item,
+            isOpen: this._isOpen,
+            isActivating: this._activating,
+            expectedQuerySeq: this._searchController
+                ? this._searchController.currentQuerySeq
+                : null,
+            onBeforeClose: () => {
+                this._activating = true;
+            },
+            // Release Lumon's modal grab and close before activating the target so
+            // focus/confirmation dialogs work natively and input is never blocked.
+            onClose: () => this.close(true, false),
+            onAfterActivate: () => {
+                this._activating = false;
+            },
+            onError: e => {
+                console.error(`[Lumon] Failed to activate result from "${item?.providerId}": ${e}`);
+            },
+        });
     }
 
     setSearchResults(payload) {
@@ -333,6 +357,7 @@ export class RunnerOverlay {
         // Invalidate any unfinished close callback and clear stale content
         // before showing the overlay so reopening never flashes old results.
         this._openSeq++;
+        this._activating = false;
         this._container.remove_all_transitions();
         this._searchController?.cancel();
         this._resultList?.clear({animate: false});
@@ -505,6 +530,11 @@ export class RunnerOverlay {
         if (this._entryKeyPressId && this._entry) {
             this._entry.clutter_text.disconnect(this._entryKeyPressId);
             this._entryKeyPressId = 0;
+        }
+
+        if (this._entryActivateId && this._entry) {
+            this._entry.clutter_text.disconnect(this._entryActivateId);
+            this._entryActivateId = 0;
         }
 
         if (this._entryTextChangedId && this._entry) {
