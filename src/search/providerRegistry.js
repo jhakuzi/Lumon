@@ -62,19 +62,34 @@ export class ProviderRegistry {
             for (const key of WATCHED_GNOME_KEYS) {
                 const id = this._searchSettings.connect(
                     `changed::${key}`,
-                    () => this._scheduleApply({reloadGnome: true, needsRequery: true}),
+                    () => this._scheduleApply({
+                        reloadGnome: key !== 'sort-order',
+                        needsRequery: key !== 'sort-order',
+                    }),
                 );
                 this._gnomeSignalIds.push(id);
             }
 
             if (this._settings) {
+                const customOnlyKeys = new Set([
+                    'search-applications',
+                    'search-system-actions',
+                    'disabled-providers',
+                    'provider-order',
+                ]);
                 for (const key of WATCHED_LUMON_KEYS) {
                     const id = this._settings.connect(
                         `changed::${key}`,
-                        () => this._scheduleApply({
-                            reloadGnome: false,
-                            needsRequery: key !== 'provider-order',
-                        }),
+                        () => {
+                            if (customOnlyKeys.has(key) &&
+                                this._settings.get_boolean('follow-gnome-search-settings')) {
+                                return;
+                            }
+                            this._scheduleApply({
+                                reloadGnome: false,
+                                needsRequery: key !== 'provider-order',
+                            });
+                        },
                     );
                     this._lumonSignalIds.push(id);
                 }

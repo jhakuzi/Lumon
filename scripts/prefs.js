@@ -102,10 +102,7 @@ function buildWindow({app, settings, metadata, extensionDir}) {
         cleanups.length = 0;
     };
 
-    window.connect('close-request', () => {
-        runCleanup();
-        return false;
-    });
+    window.connect('destroy', runCleanup);
 
     return {window, runCleanup};
 }

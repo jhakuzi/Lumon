@@ -455,7 +455,13 @@ export function isPositionDefault(settings) {
     if (!settings)
         return true;
 
+    const mode = settings.get_string('monitor-mode');
     for (const key of POSITION_SETTING_KEYS) {
+        if (key === 'monitor-connector' && mode !== 'connector')
+            continue;
+        if (key === 'monitor-index' && mode !== 'index')
+            continue;
+
         const current = settings.get_value(key);
         const def = settings.get_default_value(key);
         if (!current || !def || !current.equal(def))

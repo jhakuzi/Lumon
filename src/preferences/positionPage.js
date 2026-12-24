@@ -153,7 +153,7 @@ export function createPositionPage({
     const rebuildMonitorModel = () => {
         syncingMonitor = true;
         try {
-            const {monitors} = enumerateConnectedMonitors();
+            const {listModel, monitors} = enumerateConnectedMonitors();
             connectedMonitors = monitors;
 
             const savedMode = settings.get_string('monitor-mode');
@@ -214,6 +214,7 @@ export function createPositionPage({
             const model = Gtk.StringList.new(monitorEntries.map(e => e.label));
             monitorRow.set_model(model);
             monitorRow.set_selected(selectedIdx);
+            return listModel;
         } finally {
             syncingMonitor = false;
         }
@@ -237,7 +238,7 @@ export function createPositionPage({
     });
     signalCleanups.push(() => monitorRow.disconnect(monitorSelectedId));
 
-    const {listModel: monitorListModel} = enumerateConnectedMonitors();
+    const monitorListModel = rebuildMonitorModel();
     if (monitorListModel) {
         const itemsChangedId = monitorListModel.connect('items-changed', () => {
             rebuildMonitorModel();
@@ -249,7 +250,6 @@ export function createPositionPage({
         const id = settings.connect(`changed::${key}`, rebuildMonitorModel);
         signalCleanups.push(() => settings.disconnect(id));
     }
-    rebuildMonitorModel();
 
     const getSelectedMonitorInfo = () => {
         const savedMode = settings.get_string('monitor-mode');
@@ -591,7 +591,7 @@ export function createPositionPage({
             if (ok && !shown) {
                 if (typeof window?.add_toast === 'function') {
                     window.add_toast(new Adw.Toast({
-                        title: _('Lumon is already open'),
+                        title: _('Cannot open preview while Lumon is open or busy'),
                         timeout: 2,
                     }));
                 }

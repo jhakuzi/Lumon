@@ -54,9 +54,6 @@ export default class LumonPreferences extends ExtensionPreferences {
             search.cleanup();
         };
 
-        window.connect('close-request', () => {
-            runCleanup();
-            return false;
-        });
+        window.connect('destroy', runCleanup);
     }
 }

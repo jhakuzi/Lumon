@@ -202,7 +202,7 @@ export class RemoteSearchProviderAdapter {
             console.error(`[Lumon] Failed to activate result from "${this.id}": ${e}`);
         }
 
-        if (clipboardText) {
+        if (activated && clipboardText) {
             try {
                 St.Clipboard.get_default().set_text(
                     St.ClipboardType.CLIPBOARD,

@@ -42,8 +42,7 @@ export function executeActivation({
     onBeforeClose?.();
     try {
         onClose?.();
-        activateFn();
-        return true;
+        return activateFn() !== false;
     } catch (e) {
         onError?.(e);
         return false;

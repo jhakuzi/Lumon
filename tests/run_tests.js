@@ -3383,6 +3383,60 @@ ObjectPath=/org/example/EmptyBus/SearchProvider
         const platformData = params.get_child_value(2).deepUnpack();
         assertEqual(platformData['activation-token'].deepUnpack(), 'test-token-123', 'activation-token round-trips');
     });
+
+    await runTest('executeActivation respects false return, runBatchedSettings reverts on throw, and isPositionDefault ignores inactive monitor keys (LUM-031, LUM-032)', () => {
+        // LUM-031: executeActivation propagates explicit boolean false.
+        assertEqual(
+            executeActivation({
+                item: {id: 'x', activate: () => false},
+                isOpen: true,
+            }),
+            false,
+            'explicit false return must yield false',
+        );
+        assertEqual(
+            executeActivation({
+                item: {id: 'y', activate: () => undefined},
+                isOpen: true,
+            }),
+            true,
+            'undefined return must still yield true',
+        );
+
+        // LUM-032: runBatchedSettings reverts on throw instead of applying partial writes.
+        const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
+        const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            Gio.SettingsSchemaSource.get_default(),
+            false,
+        );
+        const schema = schemaSource.lookup('org.gnome.shell.extensions.lumon', false);
+        const settings = new Gio.Settings({
+            settings_schema: schema,
+            backend: Gio.memory_settings_backend_new(),
+        });
+        settings.set_int('offset-x', 10);
+        let threw = false;
+        try {
+            runBatchedSettings(settings, batch => {
+                batch.set_int('offset-x', 99);
+                throw new Error('simulated batch failure');
+            });
+        } catch {
+            threw = true;
+        }
+        assertEqual(threw, true, 'runBatchedSettings must rethrow callback error');
+        assertEqual(settings.get_int('offset-x'), 10, 'failed batch must revert partial writes');
+        assertEqual(settings.delay_apply, false, 'shared settings must stay immediate');
+
+        // LUM-032: isPositionDefault ignores inactive monitor-connector / monitor-index.
+        settings.reset('offset-x');
+        settings.set_string('monitor-mode', 'connector');
+        settings.set_string('monitor-connector', 'DP-1');
+        assertEqual(isPositionDefault(settings), false, 'active connector mode is non-default');
+        settings.set_string('monitor-mode', 'current');
+        assertEqual(isPositionDefault(settings), true, 'inactive monitor-connector must not keep Reset enabled');
+    });
 }
 
 const loop = new GLib.MainLoop(null, false);

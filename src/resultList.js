@@ -740,7 +740,9 @@ export class ResultList {
         if (record.iconSignature === nextSignature && record.iconBin.get_child() !== null)
             return;
 
+        const oldIcon = record.iconBin.get_child();
         record.iconBin.set_child(null);
+        oldIcon?.destroy?.();
         record.iconSignature = nextSignature;
 
         try {
@@ -968,14 +970,11 @@ export class ResultList {
             ? this.actor.get_transition('height')
             : null;
 
-        // Avoid restarting an active transition already heading toward the same target.
-        if (Math.abs(targetHeight - this._targetHeight) < 1 &&
-            this.actor.opacity === 255 &&
-            (activeTransition || Math.abs(targetHeight - currentHeight) < 1)) {
-            if (!activeTransition) {
-                this.actor.set_height(targetHeight);
-                onComplete?.();
-            }
+        // Avoid restarting an active transition already heading toward the same target
+        // when the caller is not switching to immediate snap or supplying a new callback.
+        if (animate && activeTransition && !onComplete &&
+            Math.abs(targetHeight - this._targetHeight) < 1 &&
+            this.actor.opacity === 255) {
             return;
         }
 
