@@ -42,6 +42,15 @@ import {
     planReconciliation,
     resolveSelection,
 } from '../src/search/reconciler.js';
+import {
+    DEFAULT_MAX_RESULTS_PER_PROVIDER,
+    clampMaxResultsPerProvider,
+    reorderProviderList,
+    resetAllLumonSettings,
+    resolveRemoteProviderPlan,
+    toggleDisabledProvider,
+} from '../src/search/providerConfig.js';
+import {PREFIX_LIST, parseSearchQuery} from '../src/search/queryParser.js';
 import {SearchController} from '../src/search/searchController.js';
 
 let passed = 0;
@@ -1291,7 +1300,7 @@ async function main() {
         const backend = Gio.memory_settings_backend_new();
         const settings = new Gio.Settings({settings_schema: schema, backend});
 
-        assertEqual(schema.list_keys().length, 12, 'schema must contain 12 keys (Phase 4.1 adds monitor-connector)');
+        assertEqual(schema.list_keys().length, 19, 'schema must contain 19 keys (Phase 4.2 adds 7 search keys)');
         assertEqual(settings.get_strv('toggle-shortcut'), ['<Super>f']);
         assertEqual(settings.get_int('width'), 640);
         assertEqual(settings.get_int('max-visible-results'), 5);
@@ -1679,6 +1688,366 @@ async function main() {
         assertEqual(computeDefaultScrollValue({expandDirection: 'up', upper: 200, pageSize: 268}), 0);
         assertEqual(computeScrollTarget({current: 378, pageSize: 268, upper: 646, itemTop: 590, itemBottom: 642}), null);
         assertEqual(computeScrollTarget({current: 378, pageSize: 268, upper: 646, itemTop: 100, itemBottom: 152}), 100);
+    });
+
+    await runTest('providerConfig enforces GNOME privacy rules, custom ordering, and preserves hidden preferences', () => {
+        const discovered = [
+            {id: 'org.gnome.Settings.desktop', name: 'Settings', defaultEnabled: true, parentalAllowed: true},
+            {id: 'org.gnome.Nautilus.desktop', name: 'Files', defaultEnabled: true, parentalAllowed: true},
+            {id: 'org.gnome.Calculator.desktop', name: 'Calculator', defaultEnabled: true, parentalAllowed: true},
+            {id: 'org.gnome.Characters.desktop', name: 'Characters', defaultEnabled: true, parentalAllowed: true},
+            {id: 'org.gnome.Weather.desktop', name: 'Weather', defaultEnabled: false, parentalAllowed: true},
+            {id: 'org.gnome.Boxes.desktop', name: 'Boxes', defaultEnabled: true, parentalAllowed: false},
+            // Duplicate entry must be ignored.
+            {id: 'org.gnome.Nautilus.desktop', name: 'Files Duplicate', defaultEnabled: true, parentalAllowed: true},
+        ];
+
+        // Default GNOME sync respects disabled, defaultDisabled, and parental controls.
+        const syncPlan = resolveRemoteProviderPlan({
+            discoveredProviders: discovered,
+            gnomeSettings: {
+                disableExternal: false,
+                disabled: ['org.gnome.Characters.desktop'],
+                enabled: [],
+                sortOrder: ['org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop'],
+            },
+            lumonSettings: {
+                followGnome: true,
+                disabledProviders: ['org.gnome.Calculator.desktop'],
+                providerOrder: ['org.gnome.Calculator.desktop', 'org.gnome.Nautilus.desktop'],
+            },
+        });
+        assertEqual(
+            syncPlan.activeIds,
+            ['org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Calculator.desktop'],
+            'sync mode ignores custom disable/order while preserving GNOME privacy rules',
+        );
+        assertEqual(
+            syncPlan.all.find(p => p.id === 'org.gnome.Characters.desktop').restrictionReason,
+            'gnome-disabled',
+        );
+        assertEqual(
+            syncPlan.all.find(p => p.id === 'org.gnome.Boxes.desktop').restrictionReason,
+            'parental-controls',
+        );
+
+        // Switching to custom mode applies saved custom order and disables,
+        // ignores duplicates/unknowns, appends newly discovered providers, and
+        // never bypasses GNOME-disabled or parental-control restrictions.
+        const customPlan = resolveRemoteProviderPlan({
+            discoveredProviders: discovered,
+            gnomeSettings: {
+                disableExternal: false,
+                disabled: ['org.gnome.Characters.desktop'],
+                enabled: [],
+                sortOrder: ['org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop'],
+            },
+            lumonSettings: {
+                followGnome: false,
+                disabledProviders: ['org.gnome.Calculator.desktop', 'org.gnome.Characters.desktop'],
+                providerOrder: [
+                    'unknown.desktop',
+                    'org.gnome.Nautilus.desktop',
+                    'org.gnome.Nautilus.desktop',
+                    'org.gnome.Settings.desktop',
+                ],
+            },
+        });
+        assertEqual(
+            customPlan.activeIds,
+            ['org.gnome.Nautilus.desktop', 'org.gnome.Settings.desktop'],
+            'custom order and disable apply without bypassing GNOME restrictions',
+        );
+        assertEqual(
+            customPlan.all[0].id,
+            'org.gnome.Nautilus.desktop',
+            'custom order places Nautilus before Settings',
+        );
+        assertEqual(
+            customPlan.all[1].id,
+            'org.gnome.Settings.desktop',
+        );
+
+        // Newly discovered provider appends after custom-ordered items without disrupting order.
+        const withNew = resolveRemoteProviderPlan({
+            discoveredProviders: [
+                ...discovered,
+                {id: 'org.gnome.clocks.desktop', name: 'Clocks', defaultEnabled: true, parentalAllowed: true},
+            ],
+            gnomeSettings: {disableExternal: false, disabled: [], enabled: [], sortOrder: []},
+            lumonSettings: {
+                followGnome: false,
+                disabledProviders: [],
+                providerOrder: ['org.gnome.Nautilus.desktop', 'org.gnome.Settings.desktop'],
+            },
+        });
+        assertEqual(withNew.activeIds[0], 'org.gnome.Nautilus.desktop');
+        assertEqual(withNew.activeIds[1], 'org.gnome.Settings.desktop');
+        assert(withNew.activeIds.includes('org.gnome.clocks.desktop'));
+
+        // Global disable-external disables all remote providers regardless of custom settings.
+        const globalOff = resolveRemoteProviderPlan({
+            discoveredProviders: discovered,
+            gnomeSettings: {disableExternal: true, disabled: [], enabled: ['org.gnome.Weather.desktop'], sortOrder: []},
+            lumonSettings: {followGnome: false, disabledProviders: [], providerOrder: []},
+        });
+        assertEqual(globalOff.activeIds, [], 'disable-external blocks all remote providers');
+        assertEqual(globalOff.all[0].restrictionReason, 'gnome-external-disabled');
+
+        // Reordering and toggling preserve temporarily unavailable provider IDs.
+        const reordered = reorderProviderList(
+            ['a.desktop', 'b.desktop', 'c.desktop'],
+            ['temp-missing.desktop', 'b.desktop', 'a.desktop'],
+            2,
+            0,
+        );
+        assertEqual(reordered, ['c.desktop', 'a.desktop', 'b.desktop', 'temp-missing.desktop']);
+
+        const disabledNext = toggleDisabledProvider(['temp-missing.desktop'], 'a.desktop', false);
+        assertEqual(disabledNext, ['temp-missing.desktop', 'a.desktop']);
+        const enabledNext = toggleDisabledProvider(disabledNext, 'a.desktop', true);
+        assertEqual(enabledNext, ['temp-missing.desktop']);
+
+        // Per-provider result limit clamp.
+        assertEqual(DEFAULT_MAX_RESULTS_PER_PROVIDER, 5);
+        assertEqual(clampMaxResultsPerProvider(0), 1);
+        assertEqual(clampMaxResultsPerProvider(99), 20);
+        assertEqual(clampMaxResultsPerProvider(NaN), 5);
+    });
+
+    await runTest('queryParser handles disabled prefixes, all four prefixes, whitespace, prefix-only, and unknown prefixes', () => {
+        assertEqual(PREFIX_LIST.length, 4);
+
+        // Disabled by default: treats @firefox literally.
+        const off = parseSearchQuery('@firefox', {enablePrefixes: false});
+        assertEqual(off.isPrefixed, false);
+        assertEqual(off.terms, ['@firefox']);
+        assertEqual(off.categoryKey, 'global');
+
+        // All four recognized prefixes + whitespace trimming.
+        const apps = parseSearchQuery('  @ firefox  ', {enablePrefixes: true});
+        assertEqual(apps.isPrefixed, true);
+        assertEqual(apps.category, 'applications');
+        assertEqual(apps.localFilter, 'apps-only');
+        assertEqual(apps.terms, ['firefox']);
+
+        const files = parseSearchQuery('/battle', {enablePrefixes: true});
+        assertEqual(files.targetProviderIds, ['org.gnome.Nautilus.desktop']);
+        assertEqual(files.terms, ['battle']);
+
+        const calc = parseSearchQuery('= 125 * 4', {enablePrefixes: true});
+        assertEqual(calc.targetProviderIds, ['org.gnome.Calculator.desktop']);
+        assertEqual(calc.terms, ['125', '*', '4']);
+
+        const settings = parseSearchQuery(': bluetooth', {enablePrefixes: true});
+        assertEqual(settings.targetProviderIds, ['org.gnome.Settings.desktop']);
+        assertEqual(settings.terms, ['bluetooth']);
+
+        // Prefix-only input shows contextual hint and never triggers unrestricted search.
+        const prefixOnly = parseSearchQuery('=', {enablePrefixes: true});
+        assertEqual(prefixOnly.isPrefixOnly, true);
+        assertEqual(prefixOnly.hint, 'Enter a calculation…');
+        assertEqual(prefixOnly.terms, []);
+
+        // Unrecognized leading symbol stays a normal global search.
+        const unknown = parseSearchQuery('#hashtag', {enablePrefixes: true});
+        assertEqual(unknown.isPrefixed, false);
+        assertEqual(unknown.terms, ['#hashtag']);
+    });
+
+    await runTest('SearchController isolates targeted prefixes, blocks unavailable providers, and handles local/empty states', async () => {
+        const calls = [];
+        const events = [];
+
+        const appProvider = {
+            id: 'applications',
+            isRemote: false,
+            async search(terms, _cancellable, prevIds, options) {
+                calls.push({id: 'applications', terms, prevIds, options});
+                if (options?.localFilter === 'apps-only')
+                    return {ids: ['firefox.desktop'], items: [makeItem('applications', 'firefox.desktop', 'Firefox')]};
+                return {
+                    ids: ['firefox.desktop', 'lock-screen'],
+                    items: [
+                        makeItem('applications', 'firefox.desktop', 'Firefox'),
+                        makeItem('applications', 'lock-screen', 'Lock'),
+                    ],
+                };
+            },
+        };
+        const calcProvider = {
+            id: 'org.gnome.Calculator.desktop',
+            isRemote: true,
+            async search(terms, _cancellable, prevIds) {
+                calls.push({id: 'calculator', terms, prevIds});
+                return {
+                    ids: ['expr'],
+                    items: [{
+                        ...makeItem('org.gnome.Calculator.desktop', 'expr', '500'),
+                        clipboardText: '500',
+                    }],
+                };
+            },
+        };
+        const settingsProvider = {
+            id: 'org.gnome.Settings.desktop',
+            isRemote: true,
+            async search(terms) {
+                calls.push({id: 'settings', terms});
+                return {
+                    ids: ['bt'],
+                    items: [makeItem('org.gnome.Settings.desktop', 'bt', 'Bluetooth')],
+                };
+            },
+        };
+
+        const controller = new SearchController(
+            [appProvider, calcProvider, settingsProvider],
+            {onResults: payload => events.push(payload)},
+            {
+                remoteDebounceMs: 0,
+                remoteAggregateMs: 0,
+                enableSearchPrefixes: true,
+                localCapabilities: {searchApplications: true, searchSystemActions: true},
+            },
+        );
+
+        // @firefox targets applications only with apps-only filter; remotes untouched.
+        controller.search('@firefox');
+        await delay(15);
+        assertEqual(calls.length, 1);
+        assertEqual(calls[0].id, 'applications');
+        assertEqual(calls[0].options.localFilter, 'apps-only');
+        assertEqual(events[events.length - 1].items.length, 1);
+
+        // =125*4 targets calculator only, preserves clipboardText, clears prior subsearch.
+        calls.length = 0;
+        controller.search('=125*4');
+        await delay(15);
+        assertEqual(calls.length, 1);
+        assertEqual(calls[0].id, 'calculator');
+        assertEqual(calls[0].prevIds, null, 'category switch must clear previous subsearch IDs');
+        assertEqual(events[events.length - 1].items[0].clipboardText, '500');
+
+        // Prefix-only emits hint without dispatching providers.
+        calls.length = 0;
+        controller.search('/');
+        await delay(10);
+        assertEqual(calls.length, 0);
+        assertEqual(events[events.length - 1].statusMessage, 'File search is unavailable');
+
+        // /document when Nautilus is unavailable never leaks to unrelated providers.
+        calls.length = 0;
+        controller.search('/document');
+        await delay(15);
+        assertEqual(calls.length, 0, 'unavailable targeted provider must not leak to others');
+        assertEqual(events[events.length - 1].statusMessage, 'File search is unavailable');
+
+        // Switching from category A to B marks categoryChanged and drops handover rows.
+        const pcEvents = [];
+        const pc = new PresentationController({onPresent: snap => pcEvents.push(snap)});
+        const q1Seq = 1;
+        pc.onSearchUpdate({
+            query: 'firefox',
+            querySeq: q1Seq,
+            items: [{...makeItem('applications', 'firefox.desktop', 'Firefox'), querySeq: q1Seq}],
+            isNewQuery: true,
+            isPending: false,
+        });
+        pc.onSearchUpdate({
+            query: 'bluetooth',
+            querySeq: 2,
+            items: [],
+            isNewQuery: true,
+            isPending: true,
+            categoryChanged: true,
+        });
+        assertEqual(pcEvents[pcEvents.length - 1].displayItems.length, 0, 'category change clears stale handover');
+        assertEqual(
+            executeActivation({
+                item: {...makeItem('applications', 'firefox.desktop', 'Firefox'), querySeq: q1Seq},
+                isOpen: true,
+                expectedQuerySeq: 2,
+            }),
+            false,
+            'stale item from previous category must be rejected',
+        );
+
+        // Local apps disabled blocks @firefox cleanly.
+        controller.setProviders([calcProvider], {
+            localCapabilities: {searchApplications: false, searchSystemActions: true},
+            needsRequery: false,
+        });
+        calls.length = 0;
+        controller.search('@firefox');
+        await delay(15);
+        assertEqual(calls.length, 0);
+        assertEqual(events[events.length - 1].statusMessage, 'Application search is unavailable');
+
+        // All providers disabled shows "No search providers enabled".
+        controller.setProviders([], {
+            localCapabilities: {searchApplications: false, searchSystemActions: false},
+            needsRequery: false,
+        });
+        controller.search('anything');
+        await delay(15);
+        assertEqual(events[events.length - 1].statusMessage, 'No search providers enabled');
+
+        pc.destroy();
+        controller.destroy();
+    });
+
+    await runTest('resetAllLumonSettings resets all 19 Lumon keys cleanly without leaving delay stuck', () => {
+        const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
+        const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            Gio.SettingsSchemaSource.get_default(),
+            false,
+        );
+        const schema = schemaSource.lookup('org.gnome.shell.extensions.lumon', false);
+        const backend = Gio.memory_settings_backend_new();
+        const settings = new Gio.Settings({settings_schema: schema, backend});
+
+        settings.set_strv('toggle-shortcut', ['<Alt>space']);
+        settings.set_int('width', 900);
+        settings.set_int('max-visible-results', 10);
+        settings.set_boolean('show-result-descriptions', false);
+        settings.set_boolean('close-on-outside-click', false);
+        settings.set_string('monitor-mode', 'connector');
+        settings.set_string('monitor-connector', 'DP-2');
+        settings.set_string('position-preset', 'bottom-right');
+        settings.set_int('top-margin-percent', 25);
+        settings.set_int('offset-x', 80);
+        settings.set_int('offset-y', -40);
+        settings.set_boolean('follow-gnome-search-settings', false);
+        settings.set_boolean('search-applications', false);
+        settings.set_boolean('search-system-actions', false);
+        settings.set_strv('disabled-providers', ['org.gnome.Characters.desktop']);
+        settings.set_strv('provider-order', ['org.gnome.Calculator.desktop']);
+        settings.set_int('max-results-per-provider', 12);
+        settings.set_boolean('enable-search-prefixes', true);
+
+        const resetKeys = resetAllLumonSettings(settings);
+        assertEqual(resetKeys.length, 19);
+        assertEqual(settings.get_has_unapplied(), false, 'settings must not stay in delayed-apply mode');
+        assertEqual(settings.get_strv('toggle-shortcut'), ['<Super>f']);
+        assertEqual(settings.get_int('width'), 640);
+        assertEqual(settings.get_int('max-visible-results'), 5);
+        assertEqual(settings.get_boolean('show-result-descriptions'), true);
+        assertEqual(settings.get_boolean('close-on-outside-click'), true);
+        assertEqual(settings.get_string('monitor-mode'), 'current');
+        assertEqual(settings.get_string('monitor-connector'), '');
+        assertEqual(settings.get_string('position-preset'), 'top-center');
+        assertEqual(settings.get_int('top-margin-percent'), 15);
+        assertEqual(settings.get_int('offset-x'), 0);
+        assertEqual(settings.get_int('offset-y'), 0);
+        assertEqual(settings.get_boolean('follow-gnome-search-settings'), true);
+        assertEqual(settings.get_boolean('search-applications'), true);
+        assertEqual(settings.get_boolean('search-system-actions'), true);
+        assertEqual(settings.get_strv('disabled-providers'), []);
+        assertEqual(settings.get_strv('provider-order'), []);
+        assertEqual(settings.get_int('max-results-per-provider'), 5);
+        assertEqual(settings.get_boolean('enable-search-prefixes'), false);
     });
 }
 
