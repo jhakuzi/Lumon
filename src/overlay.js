@@ -38,10 +38,13 @@ export class RunnerOverlay {
             y: 0,
         });
 
+        // Do not set clip_to_allocation on the outer container: Clutter clips
+        // box-shadow to the axis-aligned allocation box, leaving rectangular
+        // artifacts around rounded corners. ResultList.actor clips animated
+        // content inside the container's padding instead.
         this._container = new St.BoxLayout({
             style_class: 'search-section-content lumon-container',
             orientation: Clutter.Orientation.VERTICAL,
-            clip_to_allocation: true,
             reactive: true,
         });
 
