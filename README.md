@@ -6,7 +6,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 - **GSettings schema:** `org.gnome.shell.extensions.lumon`
 - **Target environment:** Fedora 45, GNOME Shell 51.2, Wayland, Yaru-dark
 
-## Current Capabilities (Phase 1 – Phase 4.2)
+## Current Capabilities (Phase 1 – Phase 5.0)
 
 ### Phase 1 — Native Runner Overlay
 - Extension lifecycle (`enable()` / `disable()`) with complete cleanup of actors, signals, keybindings, transitions, cancellables, timers, and modal grabs.
@@ -88,7 +88,17 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
   - **Search Providers:** `Follow GNOME Search Settings` (`follow-gnome-search-settings`, default `true`) keeps Lumon synchronized with GNOME Settings, preserves saved custom choices when active, and links directly to `gnome-control-center search` when available. Disabling it reveals Lumon-only switches for `Applications` (`search-applications`), `System Actions` (`search-system-actions`), and dynamically discovered remote providers (`providerRow.js`, `providerDiscovery.js`) with native drag-and-drop and accessible Move Up / Move Down buttons (`disabled-providers`, `provider-order`). Lumon's custom rules are always subordinate to GNOME's privacy restrictions (`disable-external`, GNOME-disabled providers, and parental controls) and never modify `org.gnome.desktop.search-providers`.
   - **Results:** `Maximum Results per Provider` (`max-results-per-provider`, default `5`, range `1–20`) limits how many results each external provider contributes without truncating raw subsearch IDs. This is independent of `max-visible-results` (viewport height before scrolling).
   - **Search Prefixes:** Optional `Search Prefixes` toggle (`enable-search-prefixes`, default `false`) with a compact expandable reference. When enabled, leading `@` targets applications only (excluding system actions), `/` targets GNOME Files/Nautilus, `=` targets GNOME Calculator (preserving clipboard copy on activation), and `:` targets GNOME Settings. Prefix-only input shows a contextual hint; unavailable/disabled targeted providers show a clear message without leaking queries to unrelated providers. The visible text inside `St.Entry` is never modified.
-- **Preferences Menu (`aboutDialog.js`):** Header-bar menu exposing **About Lumon** (`Adw.AboutDialog` — omits license and copyright pending Phase 6, no personal email) and **Restore Default Settings…** (`Adw.AlertDialog` defaulting to Cancel, resetting only Lumon's 19 GSettings keys in a batched `delay()`/`apply()` transaction). In `make dev`, resetting restores the production `<Super>f` binding inside the isolated keyfile; restart `make dev` to restore the `F8` dev override.
+- **Preferences Menu (`aboutDialog.js`):** Header-bar menu exposing **About Lumon** (`Adw.AboutDialog` — omits license and copyright pending Phase 6, no personal email) and **Restore Default Settings…** (`Adw.AlertDialog` defaulting to Cancel, resetting only Lumon's 19 GSettings keys via a temporary cloned `Gio.Settings` instance so the shared preferences instance stays in immediate-apply mode). In `make dev`, resetting restores the production `<Super>f` binding inside the isolated keyfile; restart `make dev` to restore the `F8` dev override.
+
+### Phase 5.0 — Runner Visual Refinement
+- **Concentric GNOME-native geometry (`stylesheet.css`):**
+  - Outer container radius: `24px` (matching GNOME Shell 51.2 Adwaita's `.search-section-content` geometry across both Yaru-dark and Adwaita).
+  - Inner search entry radius: `12px` across normal, hover, focus, and insensitive states (replaces the earlier `9px` radius and GNOME's pill shape).
+  - Inner result highlight radius: `12px` (`padding: 7px 10px`, removing the artificial `min-height: 48px` so description-hidden compact rows tighten naturally).
+  - Concentric relationship: `outer radius (24px) = inner radius (12px) + content inset (12px)`.
+- **Subtle native elevation:** Uses GNOME Shell 51.2 / Yaru-dark `.popup-menu-content` elevation (`box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);`) instead of the heavier `0 8px 24px rgba(0, 0, 0, 0.45)` halo.
+- **Scrollbar & typography polish:** Adds `padding: 4px 0;` on `.lumon-results-scroll StScrollBar` so scrollbar ends stay clear of the `24px` outer corners while keeping the approved `d4e108b` `12px` trailing outer-padding alignment intact (`2px + 8px + 2px`). Refines `.lumon-result-title` weight to `600` and overrides `.search-statustext`'s large bold Overview heading on `.lumon-empty-label` with compact secondary text (`0.95em`, normal weight).
+- **Theme compatibility:** Zero hardcoded theme colors or font families; surface colors, borders, accent focus rings, icons, and fonts continue to come directly from the active Shell theme (Yaru-dark, Adwaita Dark/Light, High Contrast).
 
 ## Known Limitations & Requirements
 
@@ -189,7 +199,10 @@ make logs
   LUMON_DEV_SHORTCUT='<Super><Shift>f' make dev
   ```
   Click inside the nested window to send keyboard input to it; move the pointer out or release focus using the devkit window controls to return to the host desktop.
-- **Theme appearance:** The isolated keyfile sets `color-scheme='prefer-dark'`, `gtk-theme='Yaru-dark'`, and `icon-theme='Yaru-dark'` without copying your full desktop config or enabling third-party extensions (such as User Themes). Shell chrome may therefore differ slightly from your host session's User Themes setup.
+- **Theme appearance:** By default, `make dev` uses the nested session's native Adwaita Shell theme (`color-scheme='prefer-dark'`, `gtk-theme='Yaru-dark'`, `icon-theme='Yaru-dark'`). To test a specific installed GNOME Shell theme (such as `Yaru-dark`) inside the isolated session using the system-installed User Themes extension without touching host settings:
+  ```bash
+  env LUMON_DEV_THEME=Yaru-dark make dev
+  ```
 - **Search providers:** Because `make dev` runs inside its own D-Bus session, host D-Bus search providers (for example Nautilus/Files, Calculator, Clocks, or Settings) may not be reachable or already running. Local application search and UI/motion behavior work inside the nested session; verify remote D-Bus providers in your real desktop session after installing.
 
 ### Preferences Preview vs. Installed Preferences
