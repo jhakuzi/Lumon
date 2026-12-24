@@ -6,7 +6,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 - **GSettings schema:** `org.gnome.shell.extensions.lumon`
 - **Target environment:** Fedora 45, GNOME Shell 51.2, Wayland, Yaru-dark
 
-## Current Capabilities (Phase 1 – Phase 4.1)
+## Current Capabilities (Phase 1 – Phase 4.2)
 
 ### Phase 1 — Native Runner Overlay
 - Extension lifecycle (`enable()` / `disable()`) with complete cleanup of actors, signals, keybindings, transitions, cancellables, timers, and modal grabs.
@@ -83,6 +83,13 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
   - For upward expansion, results render in reversed visual order above the entry so the highest-ranked result sits closest to the input, logical provider arrays are never mutated, `Up`/`Down` move visually with wrap-around, and `Enter`/click always activate the exact highlighted result.
   - Legacy `position-preset` values `'top'` (→ `top-center`), `'center'`, and `'custom'` (top-centered with effective `0%` edge margin + offsets) remain valid in GSettings and map cleanly without resetting user configs.
 
+### Phase 4.2 — Search Providers, Search Prefixes, About & Reset
+- Native **Search** preferences page (`searchPage.js`, `system-search-symbolic`) completing the three-page Libadwaita preferences window (**General**, **Position**, **Search**) with immediate-apply GSettings and zero custom CSS:
+  - **Search Providers:** `Follow GNOME Search Settings` (`follow-gnome-search-settings`, default `true`) keeps Lumon synchronized with GNOME Settings, preserves saved custom choices when active, and links directly to `gnome-control-center search` when available. Disabling it reveals Lumon-only switches for `Applications` (`search-applications`), `System Actions` (`search-system-actions`), and dynamically discovered remote providers (`providerRow.js`, `providerDiscovery.js`) with native drag-and-drop and accessible Move Up / Move Down buttons (`disabled-providers`, `provider-order`). Lumon's custom rules are always subordinate to GNOME's privacy restrictions (`disable-external`, GNOME-disabled providers, and parental controls) and never modify `org.gnome.desktop.search-providers`.
+  - **Results:** `Maximum Results per Provider` (`max-results-per-provider`, default `5`, range `1–20`) limits how many results each external provider contributes without truncating raw subsearch IDs. This is independent of `max-visible-results` (viewport height before scrolling).
+  - **Search Prefixes:** Optional `Search Prefixes` toggle (`enable-search-prefixes`, default `false`) with a compact expandable reference. When enabled, leading `@` targets applications only (excluding system actions), `/` targets GNOME Files/Nautilus, `=` targets GNOME Calculator (preserving clipboard copy on activation), and `:` targets GNOME Settings. Prefix-only input shows a contextual hint; unavailable/disabled targeted providers show a clear message without leaking queries to unrelated providers. The visible text inside `St.Entry` is never modified.
+- **Preferences Menu (`aboutDialog.js`):** Header-bar menu exposing **About Lumon** (`Adw.AboutDialog` — omits license and copyright pending Phase 6, no personal email) and **Restore Default Settings…** (`Adw.AlertDialog` defaulting to Cancel, resetting only Lumon's 19 GSettings keys in a batched `delay()`/`apply()` transaction). In `make dev`, resetting restores the production `<Super>f` binding inside the isolated keyfile; restart `make dev` to restore the `F8` dev override.
+
 ## Known Limitations & Requirements
 
 - Shortcut conflict detection inspects standard installed GNOME keybinding schemas (`org.gnome.desktop.wm.keybindings`, `org.gnome.shell.keybindings`, `org.gnome.mutter.keybindings`, `org.gnome.mutter.wayland.keybindings`, `org.gnome.settings-daemon.plugins.media-keys`). It cannot detect every third-party application or compositor shortcut under Wayland.
@@ -92,6 +99,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 - Providers with `AutoStart=false` or without an active D-Bus owner may return no results (matching GNOME Shell's own Activities Overview behavior).
 - On Wayland, GNOME Shell reloads updated extension code only after logging out and back in.
 - Multi-monitor hotplug, negative coordinates, and mixed-scale layouts are covered by deterministic unit tests; hardware multi-monitor testing requires physical displays (a single-monitor nested session cannot fully validate multi-monitor placement).
+- License and semantic release version metadata are pending for Phase 6 (omitted from the About dialog until finalized).
 
 ## Architecture
 
@@ -108,7 +116,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 │   ├── logs.sh                                           # Installed extension log follower (not packaged)
 │   └── prefs.js                                          # Standalone prefs preview launcher (not packaged)
 ├── schemas/
-│   └── org.gnome.shell.extensions.lumon.gschema.xml      # GSettings schema (12 keys)
+│   └── org.gnome.shell.extensions.lumon.gschema.xml      # GSettings schema (19 keys)
 ├── tests/
 │   └── run_tests.js                                      # Automated GJS ESM tests (not packaged)
 └── src/
@@ -118,16 +126,22 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
     ├── positionMath.js                                   # Pure shared 9-anchor & monitor helpers
     ├── resultList.js                                     # Keyed reconciliation, scroll, transitions
     ├── preferences/
+    │   ├── aboutDialog.js                                # Native About & Restore Defaults dialogs
     │   ├── generalPage.js                                # Native General preferences page
     │   ├── positionPage.js                               # Native Position preferences page
     │   ├── positionPreviewDialog.js                      # In-window schematic position preview dialog
+    │   ├── providerDiscovery.js                          # Read-only GNOME provider discovery for prefs
+    │   ├── providerRow.js                                # Native provider row with DnD & Move buttons
+    │   ├── searchPage.js                                 # Native Search preferences page
     │   ├── shortcutDialog.js                             # Modal Adw.Dialog shortcut recorder
     │   └── shortcutUtils.js                              # Shortcut normalization, validation, conflicts
     └── search/
         ├── activation.js                                 # Query-validated single-shot activation guard
         ├── appSearchProvider.js                          # GNOME 51 AppSearchProvider adapter
         ├── presentationController.js                     # Explicit presentation state machine
+        ├── providerConfig.js                             # Pure provider filtering, ordering & reset math
         ├── providerRegistry.js                           # Dynamic GNOME search provider registry
+        ├── queryParser.js                                # Pure optional targeted prefix parser
         ├── reconciler.js                                 # Pure key/reconcile/selection helpers
         ├── remoteSearchProvider.js                       # RemoteSearchProvider wrapper & timeouts
         ├── scrollbarController.js                        # Interaction-driven scrollbar visibility
@@ -180,7 +194,7 @@ make logs
 
 ### Preferences Preview vs. Installed Preferences
 
-- `make prefs` runs `scripts/prefs.js` directly against the current repository's `src/preferences/*` modules (both **General** and **Position** pages) and compiled local schema using an in-memory GSettings backend. Preview Position shows the in-window schematic preview. Changes are discarded on exit and do not affect your real settings.
+- `make prefs` runs `scripts/prefs.js` directly against the current repository's `src/preferences/*` modules (**General**, **Position**, and **Search** pages plus the header-bar menu) and compiled local schema using an in-memory GSettings backend. Preview Position shows the in-window schematic preview. Changes are discarded on exit and do not affect your real settings.
 - `gnome-extensions prefs lumon@jhakuzi` opens the *installed* extension's preferences window backed by your real GSettings/dconf database, and uses Lumon's session D-Bus endpoint for live runner preview when active.
 
 ## Build, Test, Install, and Manage
@@ -239,6 +253,11 @@ gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon positio
 gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon top-margin-percent 15
 gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon offset-x 0
 gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon offset-y 0
+
+# Search settings examples
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon follow-gnome-search-settings true
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon max-results-per-provider 5
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon enable-search-prefixes false
 
 # Inspect GNOME search provider settings respected by Lumon
 gsettings list-recursively org.gnome.desktop.search-providers

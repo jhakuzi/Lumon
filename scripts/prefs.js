@@ -11,14 +11,21 @@ import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {
+    attachPreferencesMenu,
+    presentAboutDialog,
+    presentResetDefaultsDialog,
+} from '../src/preferences/aboutDialog.js';
 import {createGeneralPage} from '../src/preferences/generalPage.js';
 import {createPositionPage} from '../src/preferences/positionPage.js';
 import {presentPositionPreviewDialog} from '../src/preferences/positionPreviewDialog.js';
+import {createSearchPage} from '../src/preferences/searchPage.js';
 
 const SCHEMA_ID = 'org.gnome.shell.extensions.lumon';
 const PAGE_BUILDERS = [
     params => createGeneralPage(params),
     params => createPositionPage({...params, allowLivePreview: false}),
+    params => createSearchPage(params),
 ];
 
 function createIsolatedSettings(schemaDir) {
@@ -35,7 +42,19 @@ function createIsolatedSettings(schemaDir) {
     return Gio.Settings.new_full(schema, backend, null);
 }
 
-function buildWindow({app, settings}) {
+function loadRepoMetadata(repoRoot) {
+    try {
+        const path = GLib.build_filenamev([repoRoot, 'metadata.json']);
+        const [ok, bytes] = GLib.file_get_contents(path);
+        if (ok)
+            return JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+        // Fallback below.
+    }
+    return {name: 'Lumon', version: 1, url: 'https://github.com/jhakuzi/Lumon'};
+}
+
+function buildWindow({app, settings, metadata}) {
     const window = new Adw.PreferencesWindow({
         application: app,
         title: 'Lumon — Preferences (Dev)',
@@ -55,6 +74,14 @@ function buildWindow({app, settings}) {
             cleanups.push(cleanup);
     }
 
+    const cleanupMenu = attachPreferencesMenu({
+        window,
+        settings,
+        metadata,
+        gettext: text => text,
+    });
+    cleanups.push(cleanupMenu);
+
     let cleanedUp = false;
     const runCleanup = () => {
         if (cleanedUp)
@@ -73,15 +100,16 @@ function buildWindow({app, settings}) {
     return {window, runCleanup};
 }
 
-function getRepoSchemaDir() {
+function getRepoRoot() {
     const modulePath = GLib.filename_from_uri(import.meta.url)[0];
     const scriptsDir = GLib.path_get_dirname(modulePath);
-    const repoRoot = GLib.path_get_dirname(scriptsDir);
-    return GLib.build_filenamev([repoRoot, 'schemas']);
+    return GLib.path_get_dirname(scriptsDir);
 }
 
 const isSmokeTest = ARGV.includes('--smoke-test');
-const schemaDir = getRepoSchemaDir();
+const repoRoot = getRepoRoot();
+const schemaDir = GLib.build_filenamev([repoRoot, 'schemas']);
+const metadata = loadRepoMetadata(repoRoot);
 const settings = createIsolatedSettings(schemaDir);
 
 const app = new Adw.Application({
@@ -90,24 +118,54 @@ const app = new Adw.Application({
 });
 
 app.connect('activate', () => {
-    const {window, runCleanup} = buildWindow({app, settings});
+    const {window, runCleanup} = buildWindow({app, settings, metadata});
     window.present();
 
     if (isSmokeTest) {
+        const flush = () => {
+            const context = GLib.MainContext.default();
+            while (context.pending())
+                context.iteration(false);
+        };
+
+        // Exercise custom provider rows on the in-memory backend.
+        settings.set_int('width', 760);
+        settings.set_boolean('follow-gnome-search-settings', false);
+        flush();
+
+        // Exercise Position Preview dialog.
         const previewDialog = presentPositionPreviewDialog({
             parentWindow: window,
             settings,
             getSelectedMonitorInfo: () => ({width: 2560, height: 1440, label: 'Test Monitor'}),
             gettext: text => text,
         });
-
-        const context = GLib.MainContext.default();
-        while (context.pending())
-            context.iteration(false);
-
+        flush();
         previewDialog.force_close();
-        while (context.pending())
-            context.iteration(false);
+        flush();
+
+        // Exercise About dialog.
+        const aboutDialog = presentAboutDialog({
+            parentWindow: window,
+            metadata,
+            gettext: text => text,
+        });
+        flush();
+        aboutDialog.force_close();
+        flush();
+
+        // Exercise Reset confirmation cancellation (must NOT reset settings).
+        const resetDialog = presentResetDefaultsDialog({
+            parentWindow: window,
+            settings,
+            gettext: text => text,
+        });
+        flush();
+        resetDialog.force_close();
+        flush();
+
+        if (settings.get_int('width') !== 760)
+            throw new Error('Cancelled reset dialog unexpectedly modified settings');
 
         runCleanup();
         window.destroy();
