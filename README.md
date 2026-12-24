@@ -6,7 +6,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 - **GSettings schema:** `org.gnome.shell.extensions.lumon`
 - **Target environment:** Fedora 45, GNOME Shell 51.2, Wayland, Yaru-dark
 
-## Current Capabilities (Phase 1 – Phase 4.0)
+## Current Capabilities (Phase 1 – Phase 4.1)
 
 ### Phase 1 — Native Runner Overlay
 - Extension lifecycle (`enable()` / `disable()`) with complete cleanup of actors, signals, keybindings, transitions, cancellables, timers, and modal grabs.
@@ -70,6 +70,19 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
   - **Appearance:** `Runner Width` (`width`, default `640`, UI range `400–1200`), `Maximum Visible Results` (`max-visible-results`, default `5`, range `3–12` — viewport height only, never truncates search results), and `Show Result Descriptions` (`show-result-descriptions`, default `true` — updates rows in place while keeping accessible metadata).
   - **Behavior:** `Close When Clicking Outside` (`close-on-outside-click`, default `true`; Escape, shortcut toggle, activation, lock screen, and grab revocation always continue to dismiss Lumon).
 
+### Phase 4.1 — Monitor Selection & Positioning
+- Native **Position** preferences page (`positionPage.js`, `video-display-symbolic`) with immediate-apply GSettings controls and zero custom CSS:
+  - **Display:** `Monitor` combo row offering `Current Monitor` (default — locks to the monitor selected when Lumon opens so moving the pointer does not shift an open runner), `Primary Monitor`, and connected individual monitors formatted by manufacturer/model, connector, and resolution when disambiguation is needed (e.g. `MSI MAG 273Q X24 (DP-1)`). Persists explicit selections by connector (`monitor-connector`) with legacy `monitor-index` backward compatibility and live hotplug fallback without overwriting saved preferences when a preferred display is temporarily disconnected.
+  - **Position:** Interactive 3×3 native GTK4 monitor anchor selector (`Top Left`, `Top Center`, `Top Right`, `Center Left`, `Center`, `Center Right`, `Bottom Left`, `Bottom Center`, `Bottom Right`; default `Top Center`) using grouped toggle buttons and the system accent color. Includes `Distance From Edge` (`top-margin-percent`, `0–40%` in UI, default `15%`, disabled for centered vertical anchors).
+  - **Fine Tuning:** Collapsed-by-default `Adw.ExpanderRow` with `Horizontal Offset` (`offset-x`) and `Vertical Offset` (`offset-y`) in logical pixels (`-2000..2000`, step `1`). Offsets apply after anchor and edge-distance calculations and are clamped to the usable work area without erasing stored values.
+  - **Preview Position:** In the installed extension, calls Lumon's narrowly scoped session D-Bus method (`org.gnome.Shell.Extensions.Lumon.PreviewPosition` at `/org/gnome/Shell/Extensions/Lumon`) to open the real runner at the configured position without interfering with an active search. If unavailable (e.g. standalone `make prefs` preview or extension not yet reloaded), opens a native in-window schematic preview dialog (`positionPreviewDialog.js`) driven by the shared pure geometry model (`src/positionMath.js`).
+  - **Reset Position:** Resets only the 7 positioning keys (`monitor-mode`, `monitor-index`, `monitor-connector`, `position-preset`, `top-margin-percent`, `offset-x`, `offset-y`) in a batched `delay()`/`apply()` transaction without touching shortcut, width, visible result count, description visibility, outside-click behavior, or search settings.
+- **Anchor geometry & upward expansion** ([positionMath.js](src/positionMath.js), [positioning.js](src/positioning.js), [overlay.js](src/overlay.js), [resultList.js](src/resultList.js)):
+  - Anchor calculations use the collapsed entry-only height so the search entry stays stationary while results expand or contract.
+  - `top-*` and `center-*` anchors expand downward; `bottom-*` anchors expand upward using a Clutter `St.Bin` anchor box (`y_align: END`) with zero per-frame JS coordinate updates.
+  - For upward expansion, results render in reversed visual order above the entry so the highest-ranked result sits closest to the input, logical provider arrays are never mutated, `Up`/`Down` move visually with wrap-around, and `Enter`/click always activate the exact highlighted result.
+  - Legacy `position-preset` values `'top'` (→ `top-center`), `'center'`, and `'custom'` (top-centered with effective `0%` edge margin + offsets) remain valid in GSettings and map cleanly without resetting user configs.
+
 ## Known Limitations & Requirements
 
 - Shortcut conflict detection inspects standard installed GNOME keybinding schemas (`org.gnome.desktop.wm.keybindings`, `org.gnome.shell.keybindings`, `org.gnome.mutter.keybindings`, `org.gnome.mutter.wayland.keybindings`, `org.gnome.settings-daemon.plugins.media-keys`). It cannot detect every third-party application or compositor shortcut under Wayland.
@@ -78,6 +91,7 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 - Calculator results rely on GNOME Calculator's provider; Lumon does not evaluate expressions locally. `clipboardText` is copied to the clipboard only when the user activates the matching result.
 - Providers with `AutoStart=false` or without an active D-Bus owner may return no results (matching GNOME Shell's own Activities Overview behavior).
 - On Wayland, GNOME Shell reloads updated extension code only after logging out and back in.
+- Multi-monitor hotplug, negative coordinates, and mixed-scale layouts are covered by deterministic unit tests; hardware multi-monitor testing requires physical displays (a single-monitor nested session cannot fully validate multi-monitor placement).
 
 ## Architecture
 
@@ -94,16 +108,19 @@ Lightweight, keyboard-driven GNOME Shell runner overlay inspired by KDE Plasma's
 │   ├── logs.sh                                           # Installed extension log follower (not packaged)
 │   └── prefs.js                                          # Standalone prefs preview launcher (not packaged)
 ├── schemas/
-│   └── org.gnome.shell.extensions.lumon.gschema.xml      # GSettings schema (11 keys)
+│   └── org.gnome.shell.extensions.lumon.gschema.xml      # GSettings schema (12 keys)
 ├── tests/
 │   └── run_tests.js                                      # Automated GJS ESM tests (not packaged)
 └── src/
     ├── keybindings.js                                    # Global shortcut management
     ├── overlay.js                                        # St overlay, modal grab, layout, keys
-    ├── positioning.js                                    # Monitor/work-area geometry & clamping
+    ├── positioning.js                                    # Monitor/work-area geometry, lock, and live signals
+    ├── positionMath.js                                   # Pure shared 9-anchor & monitor helpers
     ├── resultList.js                                     # Keyed reconciliation, scroll, transitions
     ├── preferences/
     │   ├── generalPage.js                                # Native General preferences page
+    │   ├── positionPage.js                               # Native Position preferences page
+    │   ├── positionPreviewDialog.js                      # In-window schematic position preview dialog
     │   ├── shortcutDialog.js                             # Modal Adw.Dialog shortcut recorder
     │   └── shortcutUtils.js                              # Shortcut normalization, validation, conflicts
     └── search/
@@ -153,7 +170,7 @@ make logs
 
 - **Isolation:** Stages the current repository build into a temporary directory under `.build/dev.XXXXXX` (cleaned up on exit) and runs `dbus-run-session gnome-shell --devkit --wayland` with isolated `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, and `GSETTINGS_BACKEND=keyfile`. Host extensions, host GNOME preferences, and your installed Lumon copy are never touched.
 - **Loading updated JavaScript:** Close the nested window and re-run `make dev`. Each run builds and launches a fresh GNOME Shell instance with the latest source.
-- **Keyboard shortcut:** To avoid conflicting with your host `<Super>f` binding, the isolated session defaults to `<Alt>space`. Override it with `LUMON_DEV_SHORTCUT`:
+- **Keyboard shortcut:** To avoid conflicting with your host `<Super>f` binding, the isolated session defaults to `F8`. Override it with `LUMON_DEV_SHORTCUT`:
   ```bash
   LUMON_DEV_SHORTCUT='<Super><Shift>f' make dev
   ```
@@ -163,8 +180,8 @@ make logs
 
 ### Preferences Preview vs. Installed Preferences
 
-- `make prefs` runs `scripts/prefs.js` directly against the current repository's `src/preferences/*` modules and compiled local schema using an in-memory GSettings backend. Changes are discarded on exit and do not affect your real settings.
-- `gnome-extensions prefs lumon@jhakuzi` opens the *installed* extension's preferences window backed by your real GSettings/dconf database.
+- `make prefs` runs `scripts/prefs.js` directly against the current repository's `src/preferences/*` modules (both **General** and **Position** pages) and compiled local schema using an in-memory GSettings backend. Preview Position shows the in-window schematic preview. Changes are discarded on exit and do not affect your real settings.
+- `gnome-extensions prefs lumon@jhakuzi` opens the *installed* extension's preferences window backed by your real GSettings/dconf database, and uses Lumon's session D-Bus endpoint for live runner preview when active.
 
 ## Build, Test, Install, and Manage
 
@@ -215,6 +232,13 @@ gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon width 6
 gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon max-visible-results 5
 gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon show-result-descriptions true
 gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon close-on-outside-click true
+
+# Position settings examples
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon monitor-mode "'current'"
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon position-preset "'top-center'"
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon top-margin-percent 15
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon offset-x 0
+gsettings --schemadir "$SCHEMA_DIR" set org.gnome.shell.extensions.lumon offset-y 0
 
 # Inspect GNOME search provider settings respected by Lumon
 gsettings list-recursively org.gnome.desktop.search-providers

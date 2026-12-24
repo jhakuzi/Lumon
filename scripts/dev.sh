@@ -4,7 +4,7 @@ set -euo pipefail
 UUID="lumon@jhakuzi"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_PARENT="$REPO_ROOT/.build"
-DEV_SHORTCUT="${LUMON_DEV_SHORTCUT:-<Alt>space}"
+DEV_SHORTCUT="${LUMON_DEV_SHORTCUT:-F8}"
 
 die() {
     printf 'Error: %s\n' "$1" >&2
