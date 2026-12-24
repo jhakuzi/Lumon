@@ -160,22 +160,30 @@ export class RunnerOverlay {
         if (!item)
             return;
 
+        // Capture activation callback before closing so search cancellation
+        // cannot invalidate the selected result's handler or terms.
+        const activate = item.activate;
+
         // Release Lumon's modal grab and close before activating the target so
         // focus/confirmation dialogs work natively and input is never blocked.
         this.close(true, false);
 
         try {
-            item.activate?.();
+            activate?.();
         } catch (e) {
-            console.error(`[Lumon] Failed to activate result "${item.id}": ${e}`);
+            console.error(`[Lumon] Failed to activate result from "${item.providerId}": ${e}`);
         }
     }
 
-    setSearchResults(items) {
+    setSearchResults(payload) {
         if (!this._isOpen || !this._resultList)
             return;
 
-        this._resultList.setResults(items);
+        const items = Array.isArray(payload) ? payload : (payload?.items ?? []);
+        const isNewQuery = Array.isArray(payload) ? false : Boolean(payload?.isNewQuery);
+        const isPending = Array.isArray(payload) ? false : Boolean(payload?.isPending);
+
+        this._resultList.setResults(items, {isNewQuery, isPending});
         this._updateResultListHeight({animate: true});
     }
 

@@ -2,7 +2,7 @@ UUID = lumon@jhakuzi
 INSTALL_DIR = $(HOME)/.local/share/gnome-shell/extensions/$(UUID)
 SCHEMA_DIR = schemas
 PACKAGE = $(UUID).shell-extension.zip
-JS_FILES = extension.js src/positioning.js src/keybindings.js src/overlay.js src/resultList.js src/search/reconciler.js src/search/appSearchProvider.js src/search/searchController.js
+JS_FILES = extension.js src/positioning.js src/keybindings.js src/overlay.js src/resultList.js src/search/reconciler.js src/search/appSearchProvider.js src/search/remoteSearchProvider.js src/search/providerRegistry.js src/search/searchController.js
 
 .PHONY: all schemas build check pack install uninstall enable disable clean
 
