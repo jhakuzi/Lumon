@@ -2,9 +2,11 @@
 set -euo pipefail
 
 UUID="lumon@jhakuzi"
+USER_THEME_UUID="user-theme@gnome-shell-extensions.gcampax.github.com"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_PARENT="$REPO_ROOT/.build"
 DEV_SHORTCUT="${LUMON_DEV_SHORTCUT:-F8}"
+DEV_THEME="${LUMON_DEV_THEME:-}"
 
 die() {
     printf 'Error: %s\n' "$1" >&2
@@ -33,6 +35,33 @@ case "$DEV_SHORTCUT" in
         die "LUMON_DEV_SHORTCUT must not contain single quotes or newlines."
         ;;
 esac
+
+case "$DEV_THEME" in
+    *"'"*|*$'\n'*|*$'\r'*)
+        die "LUMON_DEV_THEME must not contain single quotes or newlines."
+        ;;
+esac
+
+ENABLED_EXTENSIONS="['$UUID']"
+THEME_KEYFILE_SECTION=""
+
+if [ -n "$DEV_THEME" ]; then
+    if [ ! -d "/usr/share/gnome-shell/extensions/$USER_THEME_UUID" ] &&
+       [ ! -d "$HOME/.local/share/gnome-shell/extensions/$USER_THEME_UUID" ]; then
+        die "LUMON_DEV_THEME requires the User Themes extension ($USER_THEME_UUID)."
+    fi
+
+    if [ ! -f "/usr/share/themes/$DEV_THEME/gnome-shell/gnome-shell.css" ] &&
+       [ ! -f "$HOME/.local/share/themes/$DEV_THEME/gnome-shell/gnome-shell.css" ]; then
+        die "Shell theme '$DEV_THEME' not found under /usr/share/themes or ~/.local/share/themes."
+    fi
+
+    ENABLED_EXTENSIONS="['$USER_THEME_UUID', '$UUID']"
+    THEME_KEYFILE_SECTION="
+[org/gnome/shell/extensions/user-theme]
+name='$DEV_THEME'
+"
+fi
 
 if [ ! -f "$REPO_ROOT/schemas/gschemas.compiled" ]; then
     die "schemas/gschemas.compiled not found. Run 'make build' first."
@@ -73,7 +102,7 @@ cp "$REPO_ROOT/schemas/gschemas.compiled" "$EXT_DIR/schemas/"
 cat > "$DEV_CONFIG/glib-2.0/settings/keyfile" <<EOF
 [org/gnome/shell]
 disable-user-extensions=false
-enabled-extensions=['$UUID']
+enabled-extensions=$ENABLED_EXTENSIONS
 
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
@@ -82,6 +111,7 @@ icon-theme='Yaru-dark'
 
 [org/gnome/shell/extensions/lumon]
 toggle-shortcut=['$DEV_SHORTCUT']
+${THEME_KEYFILE_SECTION}
 EOF
 
 # Preserve display/runtime connectivity (XDG_RUNTIME_DIR, WAYLAND_DISPLAY, DISPLAY,
@@ -95,11 +125,13 @@ export GSETTINGS_BACKEND="keyfile"
 printf 'Starting isolated GNOME Shell 51 nested session for %s\n' "$UUID"
 printf '  Staging dir:  %s\n' "$DEV_ROOT"
 printf '  Dev shortcut: %s (override with LUMON_DEV_SHORTCUT=...)\n' "$DEV_SHORTCUT"
+printf '  Shell theme:  %s (override with LUMON_DEV_THEME=...)\n' "${DEV_THEME:-default (Adwaita)}"
 printf '  Close the nested window or press Ctrl+C to exit.\n\n'
 
 # Run nested compositor inside its own isolated D-Bus session
 exec dbus-run-session -- sh -c '
     UUID="$1"
+    THEME_UUID="$2"
     SHELL_PID=""
     HELPER_PID=""
 
@@ -124,6 +156,9 @@ exec dbus-run-session -- sh -c '
                 --dest org.gnome.Shell.Extensions \
                 --object-path /org/gnome/Shell/Extensions \
                 --method org.gnome.Shell.Extensions.ListExtensions >/dev/null 2>&1; then
+                if [ -n "$THEME_UUID" ]; then
+                    gnome-extensions enable "$THEME_UUID" >/dev/null 2>&1 || true
+                fi
                 gnome-extensions enable "$UUID" >/dev/null 2>&1 || true
                 exit 0
             fi
@@ -138,4 +173,4 @@ exec dbus-run-session -- sh -c '
     kill "$HELPER_PID" 2>/dev/null || true
     wait "$HELPER_PID" 2>/dev/null || true
     exit "$STATUS"
-' sh "$UUID"
+' sh "$UUID" "${DEV_THEME:+$USER_THEME_UUID}"
