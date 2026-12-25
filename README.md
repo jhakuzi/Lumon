@@ -73,7 +73,7 @@ make install
 
 Log out and back in, then enable Lumon as above. Use either the system RPM or a user-local installation, not both.
 
-For development, run `make check` to validate the code and run the tests, or `make pack` to produce an extension ZIP.
+For development, run `make check` in a graphical session to validate the code and run the tests. Run `make pack` to produce an extension ZIP.
 
 ## Use Lumon
 
