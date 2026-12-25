@@ -6,13 +6,13 @@
 
 <p align="center">A lightweight app and search launcher for GNOME, inspired by KDE's KRunner.</p>
 
-Press **Super + F** to find apps, files, settings and more without leaving your current workspace.
+Open Lumon with **Super + F** (the default shortcut) to find apps, files, settings and more without leaving your current workspace.
 
 ## Features
 
 - Native GNOME search results, including the calculator and system actions
 - Keyboard and mouse navigation
-- Adjustable position, monitor, size and search providers
+- Customizable keyboard shortcut, position, monitor, size and search providers
 - Native GNOME styling with no dimmed background
 - No separate file index or telemetry
 
@@ -77,7 +77,7 @@ For development, run `make check` in a graphical session to validate the code an
 
 ## Use Lumon
 
-- **Super + F** opens the launcher.
+- **Super + F** opens the launcher by default. Change it in **Preferences → General → Keyboard Shortcut**.
 - Type to search, use **↑ / ↓** to select, and **Enter** to open.
 - **Esc** closes the launcher.
 - Open preferences with `gnome-extensions prefs lumon@jhakuzi` or through the Extensions app.
