@@ -16,7 +16,7 @@ Open Lumon with **Super + F** (the default shortcut) to find apps, files, settin
 - Follows your GNOME Shell theme by default; optional Lumon dark palette, no dimmed background
 - No separate file index or telemetry
 
-**Compatibility:** GNOME Shell 51. Tested on Fedora 45 with Wayland.
+**Compatibility:** GNOME Shell 51 (Wayland). Tested on Fedora 45 (x86_64 and ARM64), Ubuntu 26.10, and Arch Linux.
 
 ## Install
 
@@ -34,6 +34,16 @@ gnome-extensions enable lumon@jhakuzi
 ```
 
 Updates arrive through your normal Fedora updates.
+
+### Manual ZIP (all compatible distributions)
+
+Download the extension ZIP from [GitHub Releases](https://github.com/jhakuzi/Lumon/releases/latest) and run:
+
+```bash
+gnome-extensions install lumon-1.0.0.shell-extension.zip
+```
+
+Log out and back in, then run `gnome-extensions enable lumon@jhakuzi`.
 
 ### From source
 
@@ -60,7 +70,7 @@ sudo apt install git make gjs gir1.2-gtk-4.0 gir1.2-adw-1 libglib2.0-bin python3
 sudo pacman -S --needed git make gjs gtk4 libadwaita glib2 python zip
 ```
 
-Fedora is tested. The package lists for other distributions are provided for convenience; those installations are not yet tested.
+Fedora 45, Ubuntu 26.10 and Arch Linux are tested. Debian instructions are provided for compatible GNOME Shell 51 installations but are not yet tested.
 
 Clone, build, and install as your normal user:
 

@@ -8,6 +8,6 @@
   "gettext-domain": "lumon@jhakuzi",
   "settings-schema": "org.gnome.shell.extensions.lumon",
   "url": "https://github.com/jhakuzi/Lumon",
-  "version": 6,
-  "version-name": "0.1.1"
+  "version": 7,
+  "version-name": "1.0.0"
 }
