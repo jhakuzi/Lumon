@@ -659,7 +659,7 @@ export class ResultList {
         });
 
         const textBox = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL,
+            orientation: Clutter.Orientation.HORIZONTAL,
             style_class: 'lumon-result-text',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -669,6 +669,7 @@ export class ResultList {
             text: item.name ?? item.id,
             style_class: 'list-search-result-title lumon-result-title',
             x_align: Clutter.ActorAlign.START,
+            y_align: Clutter.ActorAlign.CENTER,
         });
         titleLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         textBox.add_child(titleLabel);
@@ -729,7 +730,9 @@ export class ResultList {
         const label = new St.Label({
             text,
             style_class: 'list-search-result-description lumon-result-description',
-            x_align: Clutter.ActorAlign.START,
+            x_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.CENTER,
         });
         label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         return label;

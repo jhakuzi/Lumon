@@ -103,7 +103,7 @@
 }
 
 .lumon-result-text {
-    spacing: 2px;
+    spacing: 6px;
 }
 
 .lumon-result-title {
@@ -112,7 +112,7 @@
 }
 
 .lumon-result-description {
-    font-size: 0.9em;
+    font-size: 1em;
 }
 
 /* Override .search-statustext's large bold Overview heading while preserving
