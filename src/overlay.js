@@ -47,6 +47,8 @@ class LumonBackdrop extends St.Widget {
             return;
 
         super.vfunc_pick(pickContext);
+        for (let child = this.get_first_child(); child; child = child.get_next_sibling())
+            child.pick(pickContext);
     }
 });
 
@@ -284,7 +286,7 @@ export class RunnerOverlay {
         const type = event.type();
         if (type === Clutter.EventType.BUTTON_PRESS ||
             type === Clutter.EventType.TOUCH_BEGIN) {
-            const source = event.get_source();
+            const source = global.stage.get_event_actor?.(event) ?? event.get_source?.() ?? null;
             if (!source || !this._container.contains(source)) {
                 const handled = this._state.handleOutsidePointer({
                     closeOnOutsideClick: this._closeOnOutsideClick,

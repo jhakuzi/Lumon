@@ -5,7 +5,7 @@ PACKAGE = $(UUID).shell-extension.zip
 ICON_FILE = icons/hicolor/scalable/apps/uk.nachten.Lumon.svg
 JS_FILES = extension.js prefs.js $(wildcard src/*.js src/preferences/*.js src/search/*.js)
 
-.PHONY: all schemas build test check pack install uninstall enable disable dev prefs logs doctor help clean
+.PHONY: all schemas build test test-mouse check pack install uninstall enable disable dev prefs logs doctor help clean
 
 all: build
 
@@ -16,6 +16,9 @@ build: schemas
 
 test: schemas
 	gjs -m tests/run_tests.js
+
+test-mouse: schemas
+	python3 tests/test_mouse_activation.py
 
 check:
 	python3 -c 'import json; json.load(open("metadata.json", encoding="utf-8"))'
@@ -82,6 +85,7 @@ help:
 	@echo "  make build      Compile GSettings schema (default target)"
 	@echo "  make check      Validate metadata, schema, JS syntax, and run tests"
 	@echo "  make test       Run the automated GJS test suite"
+	@echo "  make test-mouse Run the isolated GNOME Shell pointer integration test"
 	@echo "  make pack       Build distributable zip package (excludes scripts/ and tests/)"
 	@echo "  make install    Install extension to ~/.local/share/gnome-shell/extensions/$(UUID)"
 	@echo "  make uninstall  Remove installed extension"

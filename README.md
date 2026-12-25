@@ -40,7 +40,7 @@ Updates arrive through your normal Fedora updates.
 Download the extension ZIP from [GitHub Releases](https://github.com/jhakuzi/Lumon/releases/latest) and run:
 
 ```bash
-gnome-extensions install lumon-1.1.0.shell-extension.zip
+gnome-extensions install lumon-1.1.1.shell-extension.zip
 ```
 
 Log out and back in, then run `gnome-extensions enable lumon@jhakuzi`.
@@ -83,7 +83,7 @@ make install
 
 Log out and back in, then enable Lumon as above. Use either the system RPM or a user-local installation, not both.
 
-For development, run `make check` in a graphical session to validate the code and run the tests. Run `make pack` to produce an extension ZIP.
+For development, run `make check` in a graphical session. Run `make test-mouse` for the isolated GNOME Shell 51 pointer integration test (requires `dbus-run-session`). Run `make pack` to produce an extension ZIP.
 
 ## Use Lumon
 
@@ -92,7 +92,7 @@ For development, run `make check` in a graphical session to validate the code an
 - **Esc** closes the launcher.
 - Open preferences with `gnome-extensions prefs lumon@jhakuzi` or through the Extensions app.
 
-Choose **System (Default)** or **Lumon** in **General → Appearance → Launcher Theme**. System follows the active Shell theme (Adwaita on stock GNOME); Lumon uses Ubuntu-inspired dark surfaces and your system accent. High contrast always follows the system. Choose a pill or 8 px search field and 15 px (default) or 24 px outer corners independently.
+Choose **System (Default)** or **Lumon** in **General → Appearance → Launcher Theme**. System follows the active Shell theme (Adwaita on stock GNOME); Lumon uses dark surfaces with its orange search focus outline. High contrast always follows the system. Choose a pill or 8 px search field and 15 px (default) or 24 px outer corners independently.
 
 Optional search prefixes can be enabled in preferences: `@` for apps, `/` for files, `=` for calculations and `:` for settings.
 
