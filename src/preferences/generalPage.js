@@ -100,8 +100,8 @@ export function createGeneralPage({settings, window, gettext: _}) {
     const themes = ['system', 'yaru-dark'];
     const themeRow = new Adw.ComboRow({
         title: _('Launcher Theme'),
-        subtitle: _('Use GNOME styling or choose Yaru-dark. High contrast always follows the system.'),
-        model: Gtk.StringList.new([_('GNOME (Default)'), _('Yaru-dark')]),
+        subtitle: _('System follows your active Shell theme. Lumon uses a Yaru-inspired dark palette. High contrast follows the system.'),
+        model: Gtk.StringList.new([_('System (Default)'), _('Lumon')]),
     });
     const syncThemeRow = () => {
         const index = themes.indexOf(settings.get_string('theme'));

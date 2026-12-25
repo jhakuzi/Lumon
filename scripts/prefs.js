@@ -245,16 +245,18 @@ app.connect('activate', () => {
         const themeRows = findWidgets(window, w => w instanceof Adw.ComboRow && w.title === 'Launcher Theme');
         if (themeRows.length !== 1 || themeRows[0].selected !== 0 ||
             settings.get_string('theme') !== 'system')
-            throw new Error('Expected GNOME theme to be selected by default');
+            throw new Error('Expected System theme to be selected by default');
         const themeRow = themeRows[0];
+        if (themeRow.model.get_string(0) !== 'System (Default)' || themeRow.model.get_string(1) !== 'Lumon')
+            throw new Error('Theme labels must match the persisted theme values');
         themeRow.selected = 1;
         flush();
         if (settings.get_string('theme') !== 'yaru-dark')
-            throw new Error('Selecting Yaru-dark must persist the theme preference');
+            throw new Error('Selecting Lumon must persist the theme preference');
         settings.reset('theme');
         flush();
         if (themeRow.selected !== 0 || settings.get_string('theme') !== 'system')
-            throw new Error('Resetting theme must restore GNOME default');
+            throw new Error('Resetting theme must restore System default');
         settings.set_string('theme', 'yaru-dark');
         flush();
         if (themeRow.selected !== 1)

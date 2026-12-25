@@ -16,7 +16,7 @@
       </choices>
       <default>'system'</default>
       <summary>Launcher theme</summary>
-      <description>Use the native GNOME Shell theme (Adwaita on stock GNOME), or the optional Yaru-dark palette. High contrast always uses the system theme.</description>
+      <description>Use the native GNOME Shell theme (Adwaita on stock GNOME), or the optional Lumon dark palette. High contrast always uses the system theme.</description>
     </key>
 
     <key name="width" type="i">

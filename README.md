@@ -6,14 +6,14 @@
 
 <p align="center">A lightweight app and search launcher for GNOME, inspired by KDE's KRunner.</p>
 
-Press **Super + F** to find apps, files, settings and more without leaving your current workspace.
+Open Lumon with **Super + F** (the default shortcut) to find apps, files, settings and more without leaving your current workspace.
 
 ## Features
 
 - Native GNOME search results, including the calculator and system actions
 - Keyboard and mouse navigation
-- Adjustable position, monitor, size and search providers
-- Native GNOME styling by default, optional Yaru-dark palette, no dimmed background
+- Customizable keyboard shortcut, position, monitor, size and search providers
+- Follows your GNOME Shell theme by default; optional Lumon dark palette, no dimmed background
 - No separate file index or telemetry
 
 **Compatibility:** GNOME Shell 51. Tested on Fedora 45 with Wayland.
@@ -37,24 +37,52 @@ Updates arrive through your normal Fedora updates.
 
 ### From source
 
-On a GNOME Shell 51 system with Git, Make, GJS, GTK 4, Libadwaita and the GLib schema tools:
+You need GNOME Shell 51. Check your version with `gnome-shell --version`.
+
+Install the dependencies for your distribution:
+
+**Fedora 45**
+
+```bash
+sudo dnf install git make gjs gtk4 libadwaita glib2 python3 zip
+```
+
+**Ubuntu / Debian** (GNOME Shell 51 only)
+
+```bash
+sudo apt update
+sudo apt install git make gjs gir1.2-gtk-4.0 gir1.2-adw-1 libglib2.0-bin python3 zip
+```
+
+**Arch Linux** (up-to-date system with GNOME Shell 51)
+
+```bash
+sudo pacman -S --needed git make gjs gtk4 libadwaita glib2 python zip
+```
+
+Fedora is tested. The package lists for other distributions are provided for convenience; those installations are not yet tested.
+
+Clone, build, and install as your normal user:
 
 ```bash
 git clone https://github.com/jhakuzi/Lumon.git
 cd Lumon
+make build
 make install
 ```
 
 Log out and back in, then enable Lumon as above. Use either the system RPM or a user-local installation, not both.
 
+For development, run `make check` in a graphical session to validate the code and run the tests. Run `make pack` to produce an extension ZIP.
+
 ## Use Lumon
 
-- **Super + F** opens the launcher.
+- **Super + F** opens the launcher by default. Change it in **Preferences → General → Keyboard Shortcut**.
 - Type to search, use **↑ / ↓** to select, and **Enter** to open.
 - **Esc** closes the launcher.
 - Open preferences with `gnome-extensions prefs lumon@jhakuzi` or through the Extensions app.
 
-Choose GNOME (Default) or Yaru-dark in **General → Appearance → Launcher Theme**. The GNOME option follows your Shell theme; high contrast always uses the system theme.
+Choose **System (Default)** or **Lumon** in **General → Appearance → Launcher Theme**. System follows the active Shell theme (Adwaita on stock GNOME); Lumon uses a built-in Yaru-inspired dark palette. High contrast always follows the system.
 
 Optional search prefixes can be enabled in preferences: `@` for apps, `/` for files, `=` for calculations and `:` for settings.
 

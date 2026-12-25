@@ -131,40 +131,40 @@
     margin-left: 10px;
 }
 
-/* Optional Yaru-dark palette. Neutral greys and Ubuntu orange are inspired
- * by Yaru's public palette; layout and typography remain native to Shell.
- * Only enabled by the user's theme preference, and never in high contrast. */
+/* Optional Lumon palette, matching the dark surfaces in Fedora's
+ * Yaru 25.10.3 Shell theme. Keep Lumon's geometry and native typography.
+ * Only enabled by the user's theme preference, never in high contrast. */
 .lumon-container.lumon-theme-yaru-dark {
     color: #f2f2f2;
-    background-color: #383838;
-    border-color: transparent;
+    background-color: #1d1d1d;
+    border-color: #464646;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry {
     color: #f2f2f2;
-    background-color: #363636;
+    background-color: #353535;
     selected-color: #ffffff;
     selection-background-color: #a84020;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry:hover {
-    background-color: #404040;
+    background-color: #3f3f3f;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry:focus {
     color: #f2f2f2;
-    background-color: #404040;
+    background-color: st-mix(#f29a7a, #353535, 5%);
     box-shadow: inset 0 0 0 2px #ed6a3b !important;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry:insensitive {
-    color: #b0b0b0;
-    background-color: #303030;
+    color: #aeaeae;
+    background-color: #2d2d2d;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry StLabel.hint-text,
 .lumon-theme-yaru-dark .search-entry-icon {
-    color: #d0d0d0;
+    color: #c4c4c4;
 }
 
 .lumon-theme-yaru-dark .lumon-result-row {
@@ -172,25 +172,31 @@
     background-color: transparent;
 }
 
-.lumon-theme-yaru-dark .lumon-result-row:hover,
+.lumon-theme-yaru-dark .lumon-result-row:hover {
+    background-color: st-lighten(#1d1d1d, 7%);
+}
+
 .lumon-theme-yaru-dark .lumon-result-row:focus,
 .lumon-theme-yaru-dark .lumon-result-row:selected,
 .lumon-theme-yaru-dark .lumon-result-row:checked {
-    color: #ffffff;
-    background-color: #505050;
+    color: #f2f2f2;
+    background-color: st-lighten(#1d1d1d, 8%);
 }
 
 .lumon-theme-yaru-dark .lumon-result-row:active {
-    background-color: #585858;
+    background-color: st-lighten(#1d1d1d, 9%);
 }
 
 .lumon-theme-yaru-dark .lumon-result-title {
     color: #f2f2f2;
 }
 
-.lumon-theme-yaru-dark .lumon-result-description,
+.lumon-theme-yaru-dark .lumon-result-description {
+    color: #a5a5a5;
+}
+
 .lumon-theme-yaru-dark .lumon-empty-label {
-    color: #d0d0d0;
+    color: #c8c8c8;
 }
 
 .lumon-theme-yaru-dark StScrollBar > .vhandle {
