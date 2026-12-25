@@ -3,8 +3,9 @@
  * including its accent, contrast and focus styles. The optional Yaru-dark
  * palette below is scoped to the runner and needs no external theme.
  *
- * Geometry (concentric corner radii):
+ * Geometry (container and result corner radii):
  *   outer container radius (24px) = inner radius (12px) + content inset (12px)
+ * The search entry uses the native Shell pill radius (999px).
  * Horizontal 12px outer padding lives on children so St.ScrollView extends
  * into the trailing 12px padding while row highlights stay edge-to-edge with
  * the search entry (2px gap + 8px native scrollbar + 2px gap = 12px).
@@ -29,7 +30,7 @@
 .lumon-container .lumon-search-entry:insensitive {
     margin: 0 12px;
     width: auto;
-    border-radius: 12px;
+    border-radius: 999px;
 }
 
 .lumon-results-container {
@@ -154,7 +155,8 @@
 .lumon-theme-yaru-dark .lumon-search-entry:focus {
     color: #f2f2f2;
     background-color: st-mix(#f29a7a, #353535, 5%);
-    box-shadow: inset 0 0 0 2px #ed6a3b !important;
+    /* A quieter warm focus indicator; keep its 2px thickness. */
+    box-shadow: inset 0 0 0 2px #c78c76 !important;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry:insensitive {
