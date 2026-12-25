@@ -97,28 +97,39 @@ export function createGeneralPage({settings, window, gettext: _}) {
         title: _('Appearance'),
     });
 
-    const themes = ['system', 'yaru-dark'];
-    const themeRow = new Adw.ComboRow({
-        title: _('Launcher Theme'),
-        subtitle: _('System follows your active Shell theme. Lumon uses a Yaru-inspired dark palette. High contrast follows the system.'),
-        model: Gtk.StringList.new([_('System (Default)'), _('Lumon')]),
-    });
-    const syncThemeRow = () => {
-        const index = themes.indexOf(settings.get_string('theme'));
-        themeRow.selected = Math.max(0, index);
+    const addChoice = (key, title, subtitle, choices) => {
+        const row = new Adw.ComboRow({
+            title,
+            subtitle,
+            model: Gtk.StringList.new(choices.map(([, label]) => label)),
+        });
+        const sync = () => {
+            const index = choices.findIndex(([value]) => value === settings.get_string(key));
+            row.selected = Math.max(0, index);
+        };
+        sync();
+        const rowId = row.connect('notify::selected', () => {
+            const value = choices[row.selected]?.[0];
+            if (value && settings.get_string(key) !== value)
+                settings.set_string(key, value);
+        });
+        const settingsId = settings.connect(`changed::${key}`, sync);
+        signalCleanups.push(() => {
+            row.disconnect(rowId);
+            settings.disconnect(settingsId);
+        });
+        appearanceGroup.add(row);
     };
-    syncThemeRow();
-    const themeRowId = themeRow.connect('notify::selected', () => {
-        const theme = themes[themeRow.selected];
-        if (theme && settings.get_string('theme') !== theme)
-            settings.set_string('theme', theme);
-    });
-    const themeSettingsId = settings.connect('changed::theme', syncThemeRow);
-    signalCleanups.push(() => {
-        themeRow.disconnect(themeRowId);
-        settings.disconnect(themeSettingsId);
-    });
-    appearanceGroup.add(themeRow);
+
+    addChoice('theme', _('Launcher Theme'),
+        _('System follows your Shell theme. Lumon uses an Ubuntu-inspired dark palette and your system accent. High contrast follows the system.'),
+        [['system', _('System (Default)')], ['yaru-dark', _('Lumon')]]);
+    addChoice('search-field-shape', _('Search Field Shape'),
+        _('Choose the shape of the search field'),
+        [['pill', _('Pill (Default)')], ['rounded', _('Rounded (8 px)')]]);
+    addChoice('outer-corner-style', _('Outer Corners'),
+        _('Choose the corner radius of the launcher window'),
+        [['compact', _('Window (15 px, Default)')], ['soft', _('Soft (24 px)')]]);
 
     const widthAdjustment = new Gtk.Adjustment({
         lower: 320,

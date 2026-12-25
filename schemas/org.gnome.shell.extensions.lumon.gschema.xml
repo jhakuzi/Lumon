@@ -19,6 +19,26 @@
       <description>Use the native GNOME Shell theme (Adwaita on stock GNOME), or the optional Lumon dark palette. High contrast always uses the system theme.</description>
     </key>
 
+    <key name="search-field-shape" type="s">
+      <choices>
+        <choice value="pill"/>
+        <choice value="rounded"/>
+      </choices>
+      <default>'pill'</default>
+      <summary>Search field shape</summary>
+      <description>Use a pill-shaped search field or an 8-pixel corner radius.</description>
+    </key>
+
+    <key name="outer-corner-style" type="s">
+      <choices>
+        <choice value="compact"/>
+        <choice value="soft"/>
+      </choices>
+      <default>'compact'</default>
+      <summary>Outer corner style</summary>
+      <description>Use the 15-pixel window radius or the previous 24-pixel rounded panel.</description>
+    </key>
+
     <key name="width" type="i">
       <range min="320" max="1600"/>
       <default>640</default>

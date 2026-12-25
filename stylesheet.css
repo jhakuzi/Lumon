@@ -1,11 +1,11 @@
 /* Lumon — Native GNOME Shell styling.
  * The default uses the active Shell theme classes (Adwaita on stock GNOME),
- * including its accent, contrast and focus styles. The optional Yaru-dark
+ * including its accent, contrast and focus styles. The optional Lumon
  * palette below is scoped to the runner and needs no external theme.
  *
- * Geometry (container and result corner radii):
- *   outer container radius (24px) = inner radius (12px) + content inset (12px)
- * The search entry uses the native Shell pill radius (999px).
+ * Geometry: outer corners use the 15px native Adwaita window radius by
+ * default, with the original 24px style optional. Search field defaults
+ * to a native Shell pill; an 8px corner radius is optional.
  * Horizontal 12px outer padding lives on children so St.ScrollView extends
  * into the trailing 12px padding while row highlights stay edge-to-edge with
  * the search entry (2px gap + 8px native scrollbar + 2px gap = 12px).
@@ -19,9 +19,13 @@
     margin: 0;
     padding-left: 0;
     padding-right: 0;
-    border-radius: 24px;
+    border-radius: 15px;
     /* Subtle elevation above the workspace. */
     box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);
+}
+
+.lumon-container.lumon-corners-soft {
+    border-radius: 24px;
 }
 
 .lumon-container .lumon-search-entry,
@@ -132,41 +136,42 @@
     margin-left: 10px;
 }
 
-/* Optional Lumon palette, matching the dark surfaces in Fedora's
- * Yaru 25.10.3 Shell theme. Keep Lumon's geometry and native typography.
- * Only enabled by the user's theme preference, never in high contrast. */
+/* Optional Lumon palette: Ubuntu-inspired Adwaita dark surfaces and Yaru 26.10 search states.
+ * Fixed dark surfaces, system accent as in native Yaru.
+ * Retain Lumon's approved geometry; high contrast uses the system theme. */
 .lumon-container.lumon-theme-yaru-dark {
     color: #f2f2f2;
-    background-color: #1d1d1d;
-    border-color: #464646;
+    background-color: #222226;
+    border: 2px solid transparent;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry {
-    color: #f2f2f2;
-    background-color: #353535;
+    color: rgba(242, 242, 242, 0.7);
+    background-color: #343437;
+    border: none;
+    box-shadow: none;
     selected-color: #ffffff;
-    selection-background-color: #a84020;
+    selection-background-color: st-transparentize(-st-accent-color, 0.7);
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry:hover {
-    background-color: #3f3f3f;
+    color: #f2f2f2;
+    background-color: #3e3e42;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry:focus {
     color: #f2f2f2;
-    background-color: st-mix(#f29a7a, #353535, 5%);
-    /* A quieter warm focus indicator; keep its 2px thickness. */
-    box-shadow: inset 0 0 0 2px #c78c76 !important;
+    background-color: st-mix(st-mix(-st-accent-color, #ffffff, 60%), #343437, 5%);
+    box-shadow: inset 0 0 0 2px st-transparentize(st-mix(-st-accent-color, #ffffff, 60%), 0.2) !important;
 }
 
 .lumon-theme-yaru-dark .lumon-search-entry:insensitive {
-    color: #aeaeae;
-    background-color: #2d2d2d;
+    color: rgba(242, 242, 242, 0.5);
+    background-color: #28282c;
 }
 
-.lumon-theme-yaru-dark .lumon-search-entry StLabel.hint-text,
-.lumon-theme-yaru-dark .search-entry-icon {
-    color: #c4c4c4;
+.lumon-theme-yaru-dark .lumon-search-entry StLabel.hint-text {
+    color: rgba(242, 242, 242, 0.7);
 }
 
 .lumon-theme-yaru-dark .lumon-result-row {
@@ -174,19 +179,39 @@
     background-color: transparent;
 }
 
-.lumon-theme-yaru-dark .lumon-result-row:hover {
-    background-color: st-lighten(#1d1d1d, 7%);
+.lumon-theme-yaru-dark .lumon-result-row:focus {
+    color: #f2f2f2;
+    box-shadow: inset 0 0 0 2px st-transparentize(st-mix(-st-accent-color, #ffffff, 60%), 0.2) !important;
+    background-color: st-mix(st-mix(-st-accent-color, #ffffff, 60%), rgba(46, 46, 50, 0.25), 5%);
 }
 
-.lumon-theme-yaru-dark .lumon-result-row:focus,
-.lumon-theme-yaru-dark .lumon-result-row:selected,
-.lumon-theme-yaru-dark .lumon-result-row:checked {
-    color: #f2f2f2;
-    background-color: st-lighten(#1d1d1d, 8%);
+.lumon-theme-yaru-dark .lumon-result-row:hover {
+    background-color: st-lighten(#2e2e32, 7%);
 }
 
 .lumon-theme-yaru-dark .lumon-result-row:active {
-    background-color: st-lighten(#1d1d1d, 9%);
+    background-color: st-lighten(#2e2e32, 9%);
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:selected,
+.lumon-theme-yaru-dark .lumon-result-row:checked {
+    color: #f2f2f2;
+    background-color: st-lighten(#2e2e32, 8%);
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:selected:hover,
+.lumon-theme-yaru-dark .lumon-result-row:checked:hover {
+    background-color: st-lighten(st-lighten(#2e2e32, 8%), 7%);
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:selected:active,
+.lumon-theme-yaru-dark .lumon-result-row:checked:active {
+    background-color: st-lighten(st-lighten(#2e2e32, 8%), 9%);
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:insensitive {
+    color: st-transparentize(#f2f2f2, 0.5);
+    background-color: #2e2e32;
 }
 
 .lumon-theme-yaru-dark .lumon-result-title {
@@ -198,14 +223,25 @@
 }
 
 .lumon-theme-yaru-dark .lumon-empty-label {
-    color: #c8c8c8;
+    color: rgba(242, 242, 242, 0.8);
 }
 
 .lumon-theme-yaru-dark StScrollBar > .vhandle {
-    background-color: #777777;
+    background-color: #727275;
 }
 
-.lumon-theme-yaru-dark StScrollBar > .vhandle:hover,
+.lumon-theme-yaru-dark StScrollBar > .vhandle:hover {
+    background-color: #9b9b9d;
+}
+
 .lumon-theme-yaru-dark StScrollBar > .vhandle:active {
-    background-color: #a0a0a0;
+    background-color: #868689;
+}
+
+/* Search field shape is independent of the selected palette. */
+.lumon-container.lumon-entry-rounded .lumon-search-entry,
+.lumon-container.lumon-entry-rounded .lumon-search-entry:hover,
+.lumon-container.lumon-entry-rounded .lumon-search-entry:focus,
+.lumon-container.lumon-entry-rounded .lumon-search-entry:insensitive {
+    border-radius: 8px;
 }

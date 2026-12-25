@@ -13,7 +13,7 @@ Open Lumon with **Super + F** (the default shortcut) to find apps, files, settin
 - Native GNOME search results, including the calculator and system actions
 - Keyboard and mouse navigation, with a quick clear-search button
 - Customizable keyboard shortcut, position, monitor, size and search providers
-- Follows your GNOME Shell theme by default; optional Lumon dark palette, no dimmed background
+- Follows your GNOME Shell theme by default; optional Lumon dark palette with configurable corners, no dimmed background
 - No separate file index or telemetry
 
 **Compatibility:** GNOME Shell 51 (Wayland). Tested on Fedora 45 (x86_64 and ARM64), Ubuntu 26.10, and Arch Linux.
@@ -40,7 +40,7 @@ Updates arrive through your normal Fedora updates.
 Download the extension ZIP from [GitHub Releases](https://github.com/jhakuzi/Lumon/releases/latest) and run:
 
 ```bash
-gnome-extensions install lumon-1.0.0.shell-extension.zip
+gnome-extensions install lumon-1.1.0.shell-extension.zip
 ```
 
 Log out and back in, then run `gnome-extensions enable lumon@jhakuzi`.
@@ -92,7 +92,7 @@ For development, run `make check` in a graphical session to validate the code an
 - **Esc** closes the launcher.
 - Open preferences with `gnome-extensions prefs lumon@jhakuzi` or through the Extensions app.
 
-Choose **System (Default)** or **Lumon** in **General → Appearance → Launcher Theme**. System follows the active Shell theme (Adwaita on stock GNOME); Lumon uses a built-in Yaru-inspired dark palette. High contrast always follows the system.
+Choose **System (Default)** or **Lumon** in **General → Appearance → Launcher Theme**. System follows the active Shell theme (Adwaita on stock GNOME); Lumon uses Ubuntu-inspired dark surfaces and your system accent. High contrast always follows the system. Choose a pill or 8 px search field and 15 px (default) or 24 px outer corners independently.
 
 Optional search prefixes can be enabled in preferences: `@` for apps, `/` for files, `=` for calculations and `:` for settings.
 

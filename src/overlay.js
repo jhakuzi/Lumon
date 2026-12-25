@@ -122,6 +122,7 @@ export class RunnerOverlay {
                 () => this._syncTheme(),
             );
             this._syncTheme();
+            this._syncShape();
 
             this._entry = new St.Entry({
                 style_class: 'search-entry lumon-search-entry',
@@ -161,6 +162,8 @@ export class RunnerOverlay {
             if (this._settings) {
                 this._settingSignalIds.push(
                     this._settings.connect('changed::theme', () => this._syncTheme()),
+                    this._settings.connect('changed::search-field-shape', () => this._syncShape()),
+                    this._settings.connect('changed::outer-corner-style', () => this._syncShape()),
                     this._settings.connect('changed::max-visible-results', () => {
                         const value = this._settings.get_int('max-visible-results');
                         this._presentation?.setMaxVisibleRows(value);
@@ -250,6 +253,20 @@ export class RunnerOverlay {
             this._container?.add_style_class_name('lumon-theme-yaru-dark');
         else
             this._container?.remove_style_class_name('lumon-theme-yaru-dark');
+    }
+
+    _syncShape() {
+        const roundedField = this._settings?.get_string('search-field-shape') === 'rounded';
+        const softCorners = this._settings?.get_string('outer-corner-style') === 'soft';
+        for (const [name, enabled] of [
+            ['lumon-entry-rounded', roundedField],
+            ['lumon-corners-soft', softCorners],
+        ]) {
+            if (enabled)
+                this._container?.add_style_class_name(name);
+            else
+                this._container?.remove_style_class_name(name);
+        }
     }
 
     _setInteractive(enabled) {

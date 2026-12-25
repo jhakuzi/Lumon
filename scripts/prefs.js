@@ -266,6 +266,32 @@ app.connect('activate', () => {
         if (settings.get_string('theme') !== 'system')
             throw new Error('Selecting default must restore native GNOME styling');
 
+        for (const [title, key, initial, alternative] of [
+            ['Search Field Shape', 'search-field-shape', 'pill', 'rounded'],
+            ['Outer Corners', 'outer-corner-style', 'compact', 'soft'],
+        ]) {
+            const rows = findWidgets(window, w => w instanceof Adw.ComboRow && w.title === title);
+            if (rows.length !== 1 || rows[0].selected !== 0 || settings.get_string(key) !== initial)
+                throw new Error(`Expected default for ${title}`);
+            const row = rows[0];
+            row.selected = 1;
+            flush();
+            if (settings.get_string(key) !== alternative)
+                throw new Error(`Selection did not persist for ${title}`);
+            settings.reset(key);
+            flush();
+            if (row.selected !== 0 || settings.get_string(key) !== initial)
+                throw new Error(`Reset did not update ${title}`);
+            settings.set_string(key, alternative);
+            flush();
+            if (row.selected !== 1)
+                throw new Error(`External settings change did not update ${title}`);
+            row.selected = 0;
+            flush();
+            if (settings.get_string(key) !== initial)
+                throw new Error(`Default did not persist for ${title}`);
+        }
+
         const edgeRows = findWidgets(window, w => w instanceof Adw.SpinRow && w.title === 'Distance From Edge');
         if (edgeRows.length !== 1 || Math.round(edgeRows[0].get_value()) !== 0)
             throw new Error(`Expected Distance From Edge to show 0 for legacy custom, got ${edgeRows[0]?.get_value?.()}`);

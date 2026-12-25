@@ -1,5 +1,5 @@
 Name:           gnome-shell-extension-lumon
-Version:        1.0.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Native keyboard-driven launcher for GNOME Shell
 License:        GPL-2.0-or-later
@@ -43,6 +43,10 @@ test -f %{buildroot}%{extensiondir}/src/preferences/widgetUtils.js
 %{_datadir}/glib-2.0/schemas/org.gnome.shell.extensions.lumon.gschema.xml
 
 %changelog
+* Fri Dec 25 2026 Nachten - 1.1.0-1
+- Update the Lumon palette with Ubuntu-inspired dark surfaces.
+- Add independent search field shape and outer corner preferences.
+
 * Fri Dec 25 2026 Nachten - 1.0.0-1
 - First stable release; validated on Fedora 45, Ubuntu 26.10 and Arch Linux.
 
