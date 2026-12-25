@@ -1,13 +1,13 @@
 {
   "uuid": "lumon@jhakuzi",
   "name": "Lumon",
-  "description": "Lightweight keyboard-driven GNOME Shell runner overlay inspired by KDE KRunner.",
+  "description": "Lightweight keyboard-driven GNOME Shell runner overlay inspired by KDE KRunner. Copyable search results write to the clipboard only when activated.",
   "shell-version": [
     "51"
   ],
   "gettext-domain": "lumon@jhakuzi",
   "settings-schema": "org.gnome.shell.extensions.lumon",
   "url": "https://github.com/jhakuzi/Lumon",
-  "version": 1,
-  "version-name": "0.1.0"
+  "version": 6,
+  "version-name": "0.1.1"
 }

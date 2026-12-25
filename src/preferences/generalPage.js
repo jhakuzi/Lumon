@@ -97,6 +97,29 @@ export function createGeneralPage({settings, window, gettext: _}) {
         title: _('Appearance'),
     });
 
+    const themes = ['system', 'yaru-dark'];
+    const themeRow = new Adw.ComboRow({
+        title: _('Launcher Theme'),
+        subtitle: _('System follows your active Shell theme. Lumon uses a Yaru-inspired dark palette. High contrast follows the system.'),
+        model: Gtk.StringList.new([_('System (Default)'), _('Lumon')]),
+    });
+    const syncThemeRow = () => {
+        const index = themes.indexOf(settings.get_string('theme'));
+        themeRow.selected = Math.max(0, index);
+    };
+    syncThemeRow();
+    const themeRowId = themeRow.connect('notify::selected', () => {
+        const theme = themes[themeRow.selected];
+        if (theme && settings.get_string('theme') !== theme)
+            settings.set_string('theme', theme);
+    });
+    const themeSettingsId = settings.connect('changed::theme', syncThemeRow);
+    signalCleanups.push(() => {
+        themeRow.disconnect(themeRowId);
+        settings.disconnect(themeSettingsId);
+    });
+    appearanceGroup.add(themeRow);
+
     const widthAdjustment = new Gtk.Adjustment({
         lower: 320,
         upper: 1600,

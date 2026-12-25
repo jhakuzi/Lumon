@@ -92,6 +92,7 @@ help:
 pack: build
 	rm -f $(PACKAGE)
 	zip -r $(PACKAGE) \
+		LICENSE \
 		metadata.json \
 		extension.js \
 		prefs.js \

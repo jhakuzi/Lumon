@@ -1313,7 +1313,7 @@ async function main() {
         pc.destroy();
     });
 
-    await runTest('GSettings schema exposes all 11 keys with Phase 4.0 defaults on isolated backend', () => {
+    await runTest('GSettings schema exposes all 20 keys with defaults on isolated backend', () => {
         const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
         const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
             schemaDir,
@@ -1326,7 +1326,12 @@ async function main() {
         const backend = Gio.memory_settings_backend_new();
         const settings = new Gio.Settings({settings_schema: schema, backend});
 
-        assertEqual(schema.list_keys().length, 19, 'schema must contain 19 keys (Phase 4.2 adds 7 search keys)');
+        assertEqual(schema.list_keys().length, 20, 'schema must contain 20 keys');
+        assertEqual(settings.get_string('theme'), 'system', 'fresh installs default to GNOME styling');
+        assertEqual(settings.set_string('theme', 'yaru-dark'), true);
+        assertEqual(settings.get_string('theme'), 'yaru-dark');
+        settings.reset('theme');
+        assertEqual(settings.get_string('theme'), 'system');
         assertEqual(settings.get_strv('toggle-shortcut'), ['<Super>f']);
         assertEqual(settings.get_int('width'), 640);
         assertEqual(settings.get_int('max-visible-results'), 5);
@@ -2023,7 +2028,7 @@ async function main() {
         controller.destroy();
     });
 
-    await runTest('resetAllLumonSettings resets all 19 Lumon keys cleanly without leaving delay stuck', () => {
+    await runTest('resetAllLumonSettings resets all 20 Lumon keys cleanly without leaving delay stuck', () => {
         const schemaDir = GLib.build_filenamev([GLib.get_current_dir(), 'schemas']);
         const schemaSource = Gio.SettingsSchemaSource.new_from_directory(
             schemaDir,
@@ -2035,6 +2040,7 @@ async function main() {
         const settings = new Gio.Settings({settings_schema: schema, backend});
 
         settings.set_strv('toggle-shortcut', ['<Alt>space']);
+        settings.set_string('theme', 'yaru-dark');
         settings.set_int('width', 900);
         settings.set_int('max-visible-results', 10);
         settings.set_boolean('show-result-descriptions', false);
@@ -2054,7 +2060,8 @@ async function main() {
         settings.set_boolean('enable-search-prefixes', true);
 
         const resetKeys = resetAllLumonSettings(settings);
-        assertEqual(resetKeys.length, 19);
+        assertEqual(resetKeys.length, 20);
+        assertEqual(settings.get_string('theme'), 'system');
         assertEqual(settings.get_has_unapplied(), false, 'settings must not stay in delayed-apply mode');
         assertEqual(settings.get_strv('toggle-shortcut'), ['<Super>f']);
         assertEqual(settings.get_int('width'), 640);

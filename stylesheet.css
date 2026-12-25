@@ -1,12 +1,11 @@
-/* Lumon — Native GNOME Shell styling overrides.
- * Reuses active shell theme classes (.search-section-content, .search-entry,
- * .search-entry-icon, .list-search-result, .list-search-result-content,
- * .list-search-result-title, .list-search-result-description,
- * .search-statustext) so colors, borders, focus rings, and fonts follow the
- * active theme (e.g. Yaru-dark, Adwaita) without hardcoding palette values.
+/* Lumon — Native GNOME Shell styling.
+ * The default uses the active Shell theme classes (Adwaita on stock GNOME),
+ * including its accent, contrast and focus styles. The optional Yaru-dark
+ * palette below is scoped to the runner and needs no external theme.
  *
- * Geometry (concentric corner radii):
+ * Geometry (container and result corner radii):
  *   outer container radius (24px) = inner radius (12px) + content inset (12px)
+ * The search entry uses the native Shell pill radius (999px).
  * Horizontal 12px outer padding lives on children so St.ScrollView extends
  * into the trailing 12px padding while row highlights stay edge-to-edge with
  * the search entry (2px gap + 8px native scrollbar + 2px gap = 12px).
@@ -21,7 +20,7 @@
     padding-left: 0;
     padding-right: 0;
     border-radius: 24px;
-    /* Matches GNOME Shell 51.2 / Yaru-dark .popup-menu-content elevation. */
+    /* Subtle elevation above the workspace. */
     box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);
 }
 
@@ -31,7 +30,7 @@
 .lumon-container .lumon-search-entry:insensitive {
     margin: 0 12px;
     width: auto;
-    border-radius: 12px;
+    border-radius: 999px;
 }
 
 .lumon-results-container {
@@ -104,7 +103,7 @@
 }
 
 .lumon-result-text {
-    spacing: 2px;
+    spacing: 6px;
 }
 
 .lumon-result-title {
@@ -113,7 +112,7 @@
 }
 
 .lumon-result-description {
-    font-size: 0.9em;
+    font-size: 1em;
 }
 
 /* Override .search-statustext's large bold Overview heading while preserving
@@ -131,4 +130,82 @@
 
 .lumon-empty-label:rtl {
     margin-left: 10px;
+}
+
+/* Optional Lumon palette, matching the dark surfaces in Fedora's
+ * Yaru 25.10.3 Shell theme. Keep Lumon's geometry and native typography.
+ * Only enabled by the user's theme preference, never in high contrast. */
+.lumon-container.lumon-theme-yaru-dark {
+    color: #f2f2f2;
+    background-color: #1d1d1d;
+    border-color: #464646;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry {
+    color: #f2f2f2;
+    background-color: #353535;
+    selected-color: #ffffff;
+    selection-background-color: #a84020;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry:hover {
+    background-color: #3f3f3f;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry:focus {
+    color: #f2f2f2;
+    background-color: st-mix(#f29a7a, #353535, 5%);
+    /* A quieter warm focus indicator; keep its 2px thickness. */
+    box-shadow: inset 0 0 0 2px #c78c76 !important;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry:insensitive {
+    color: #aeaeae;
+    background-color: #2d2d2d;
+}
+
+.lumon-theme-yaru-dark .lumon-search-entry StLabel.hint-text,
+.lumon-theme-yaru-dark .search-entry-icon {
+    color: #c4c4c4;
+}
+
+.lumon-theme-yaru-dark .lumon-result-row {
+    color: #f2f2f2;
+    background-color: transparent;
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:hover {
+    background-color: st-lighten(#1d1d1d, 7%);
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:focus,
+.lumon-theme-yaru-dark .lumon-result-row:selected,
+.lumon-theme-yaru-dark .lumon-result-row:checked {
+    color: #f2f2f2;
+    background-color: st-lighten(#1d1d1d, 8%);
+}
+
+.lumon-theme-yaru-dark .lumon-result-row:active {
+    background-color: st-lighten(#1d1d1d, 9%);
+}
+
+.lumon-theme-yaru-dark .lumon-result-title {
+    color: #f2f2f2;
+}
+
+.lumon-theme-yaru-dark .lumon-result-description {
+    color: #a5a5a5;
+}
+
+.lumon-theme-yaru-dark .lumon-empty-label {
+    color: #c8c8c8;
+}
+
+.lumon-theme-yaru-dark StScrollBar > .vhandle {
+    background-color: #777777;
+}
+
+.lumon-theme-yaru-dark StScrollBar > .vhandle:hover,
+.lumon-theme-yaru-dark StScrollBar > .vhandle:active {
+    background-color: #a0a0a0;
 }

@@ -9,6 +9,16 @@
       <description>Keybinding to open and close the Lumon runner overlay.</description>
     </key>
 
+    <key name="theme" type="s">
+      <choices>
+        <choice value="system"/>
+        <choice value="yaru-dark"/>
+      </choices>
+      <default>'system'</default>
+      <summary>Launcher theme</summary>
+      <description>Use the native GNOME Shell theme (Adwaita on stock GNOME), or the optional Lumon dark palette. High contrast always uses the system theme.</description>
+    </key>
+
     <key name="width" type="i">
       <range min="320" max="1600"/>
       <default>640</default>

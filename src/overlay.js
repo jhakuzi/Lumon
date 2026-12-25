@@ -67,10 +67,14 @@ export class RunnerOverlay {
         this._expandDirection = 'down';
         this._activating = false;
         this._settingSignalIds = [];
+        this._shellSettings = null;
+        this._highContrastChangedId = 0;
         this._backdrop = null;
         this._anchorBox = null;
         this._container = null;
         this._entry = null;
+        this._clearIcon = null;
+        this._entryClearClickedId = 0;
         this._resultList = null;
         this._presentation = null;
         this._capturedEventId = 0;
@@ -112,6 +116,13 @@ export class RunnerOverlay {
                 y_align: Clutter.ActorAlign.START,
             });
 
+            this._shellSettings = St.Settings.get();
+            this._highContrastChangedId = this._shellSettings.connect(
+                'notify::high-contrast',
+                () => this._syncTheme(),
+            );
+            this._syncTheme();
+
             this._entry = new St.Entry({
                 style_class: 'search-entry lumon-search-entry',
                 hint_text: 'Search…',
@@ -122,6 +133,18 @@ export class RunnerOverlay {
                     icon_name: 'edit-find-symbolic',
                     style_class: 'search-entry-icon',
                 }),
+            });
+
+            this._clearIcon = new St.Icon({
+                icon_name: 'edit-clear-symbolic',
+                style_class: 'search-entry-icon',
+                accessible_name: 'Clear search',
+            });
+            this._entryClearClickedId = this._entry.connect('secondary-icon-clicked', () => {
+                if (!this.isOpen)
+                    return;
+                this._entry.set_text('');
+                this._entry.grab_key_focus();
             });
 
             this._resultList = new ResultList({
@@ -137,6 +160,7 @@ export class RunnerOverlay {
 
             if (this._settings) {
                 this._settingSignalIds.push(
+                    this._settings.connect('changed::theme', () => this._syncTheme()),
                     this._settings.connect('changed::max-visible-results', () => {
                         const value = this._settings.get_int('max-visible-results');
                         this._presentation?.setMaxVisibleRows(value);
@@ -195,8 +219,12 @@ export class RunnerOverlay {
             this._entryTextChangedId = this._entry.clutter_text.connect(
                 'text-changed',
                 () => {
+                    const text = this._entry.get_text();
+                    const icon = text.length > 0 ? this._clearIcon : null;
+                    if (this._entry.get_secondary_icon() !== icon)
+                        this._entry.set_secondary_icon(icon);
                     if (this.isOpen)
-                        this._searchController?.search(this._entry.get_text());
+                        this._searchController?.search(text);
                 },
             );
 
@@ -212,6 +240,16 @@ export class RunnerOverlay {
 
     get isOpen() {
         return this._state ? this._state.isOpen : false;
+    }
+
+    _syncTheme() {
+        const useYaru = this._settings?.get_string('theme') === 'yaru-dark' &&
+            !this._shellSettings?.high_contrast;
+
+        if (useYaru)
+            this._container?.add_style_class_name('lumon-theme-yaru-dark');
+        else
+            this._container?.remove_style_class_name('lumon-theme-yaru-dark');
     }
 
     _setInteractive(enabled) {
@@ -648,6 +686,18 @@ export class RunnerOverlay {
         if (entryTextChangedId && entry)
             safe('entry text-changed listener', () => entry.clutter_text.disconnect(entryTextChangedId));
 
+        const entryClearClickedId = this._entryClearClickedId;
+        this._entryClearClickedId = 0;
+        if (entryClearClickedId && entry)
+            safe('entry clear listener', () => entry.disconnect(entryClearClickedId));
+        const clearIcon = this._clearIcon;
+        this._clearIcon = null;
+        if (clearIcon) {
+            if (entry)
+                safe('detach clear icon', () => entry.set_secondary_icon(null));
+            safe('clear icon destruction', () => clearIcon.destroy());
+        }
+
         const stageSizeChangedId = this._stageSizeChangedId;
         this._stageSizeChangedId = 0;
         if (stageSizeChangedId)
@@ -660,6 +710,13 @@ export class RunnerOverlay {
             for (const id of settingSignalIds)
                 safe('setting listener', () => settings.disconnect(id));
         }
+
+        const shellSettings = this._shellSettings;
+        const highContrastChangedId = this._highContrastChangedId;
+        this._shellSettings = null;
+        this._highContrastChangedId = 0;
+        if (shellSettings && highContrastChangedId)
+            safe('high contrast listener', () => shellSettings.disconnect(highContrastChangedId));
 
         safe('disable input picking', () => this._setInteractive(false));
 

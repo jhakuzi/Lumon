@@ -11,9 +11,9 @@ Open Lumon with **Super + F** (the default shortcut) to find apps, files, settin
 ## Features
 
 - Native GNOME search results, including the calculator and system actions
-- Keyboard and mouse navigation
+- Keyboard and mouse navigation, with a quick clear-search button
 - Customizable keyboard shortcut, position, monitor, size and search providers
-- Native GNOME styling with no dimmed background
+- Follows your GNOME Shell theme by default; optional Lumon dark palette, no dimmed background
 - No separate file index or telemetry
 
 **Compatibility:** GNOME Shell 51. Tested on Fedora 45 with Wayland.
@@ -81,6 +81,8 @@ For development, run `make check` in a graphical session to validate the code an
 - Type to search, use **↑ / ↓** to select, and **Enter** to open.
 - **Esc** closes the launcher.
 - Open preferences with `gnome-extensions prefs lumon@jhakuzi` or through the Extensions app.
+
+Choose **System (Default)** or **Lumon** in **General → Appearance → Launcher Theme**. System follows the active Shell theme (Adwaita on stock GNOME); Lumon uses a built-in Yaru-inspired dark palette. High contrast always follows the system.
 
 Optional search prefixes can be enabled in preferences: `@` for apps, `/` for files, `=` for calculations and `:` for settings.
 
