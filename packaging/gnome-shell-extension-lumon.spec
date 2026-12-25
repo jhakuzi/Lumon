@@ -1,5 +1,5 @@
 Name:           gnome-shell-extension-lumon
-Version:        0.1.1~rc3
+Version:        0.1.1~rc4
 Release:        1%{?dist}
 Summary:        Native keyboard-driven launcher for GNOME Shell
 License:        GPL-2.0-or-later
@@ -43,6 +43,9 @@ test -f %{buildroot}%{extensiondir}/src/preferences/widgetUtils.js
 %{_datadir}/glib-2.0/schemas/org.gnome.shell.extensions.lumon.gschema.xml
 
 %changelog
+* Fri Dec 25 2026 Devon - 0.1.1~rc4-1
+- Add native clear search action to populated entry.
+
 * Fri Dec 25 2026 Devon - 0.1.1~rc3-1
 - Use GNOME pill search geometry and a calmer Lumon focus accent.
 

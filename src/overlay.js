@@ -73,6 +73,8 @@ export class RunnerOverlay {
         this._anchorBox = null;
         this._container = null;
         this._entry = null;
+        this._clearIcon = null;
+        this._entryClearClickedId = 0;
         this._resultList = null;
         this._presentation = null;
         this._capturedEventId = 0;
@@ -131,6 +133,18 @@ export class RunnerOverlay {
                     icon_name: 'edit-find-symbolic',
                     style_class: 'search-entry-icon',
                 }),
+            });
+
+            this._clearIcon = new St.Icon({
+                icon_name: 'edit-clear-symbolic',
+                style_class: 'search-entry-icon',
+                accessible_name: 'Clear search',
+            });
+            this._entryClearClickedId = this._entry.connect('secondary-icon-clicked', () => {
+                if (!this.isOpen)
+                    return;
+                this._entry.set_text('');
+                this._entry.grab_key_focus();
             });
 
             this._resultList = new ResultList({
@@ -205,8 +219,12 @@ export class RunnerOverlay {
             this._entryTextChangedId = this._entry.clutter_text.connect(
                 'text-changed',
                 () => {
+                    const text = this._entry.get_text();
+                    const icon = text.length > 0 ? this._clearIcon : null;
+                    if (this._entry.get_secondary_icon() !== icon)
+                        this._entry.set_secondary_icon(icon);
                     if (this.isOpen)
-                        this._searchController?.search(this._entry.get_text());
+                        this._searchController?.search(text);
                 },
             );
 
@@ -667,6 +685,18 @@ export class RunnerOverlay {
         this._entryTextChangedId = 0;
         if (entryTextChangedId && entry)
             safe('entry text-changed listener', () => entry.clutter_text.disconnect(entryTextChangedId));
+
+        const entryClearClickedId = this._entryClearClickedId;
+        this._entryClearClickedId = 0;
+        if (entryClearClickedId && entry)
+            safe('entry clear listener', () => entry.disconnect(entryClearClickedId));
+        const clearIcon = this._clearIcon;
+        this._clearIcon = null;
+        if (clearIcon) {
+            if (entry)
+                safe('detach clear icon', () => entry.set_secondary_icon(null));
+            safe('clear icon destruction', () => clearIcon.destroy());
+        }
 
         const stageSizeChangedId = this._stageSizeChangedId;
         this._stageSizeChangedId = 0;
