@@ -37,15 +37,43 @@ Updates arrive through your normal Fedora updates.
 
 ### From source
 
-On a GNOME Shell 51 system with Git, Make, GJS, GTK 4, Libadwaita and the GLib schema tools:
+You need GNOME Shell 51. Check your version with `gnome-shell --version`.
+
+Install the dependencies for your distribution:
+
+**Fedora 45**
+
+```bash
+sudo dnf install git make gjs gtk4 libadwaita glib2 python3 zip
+```
+
+**Ubuntu / Debian** (GNOME Shell 51 only)
+
+```bash
+sudo apt update
+sudo apt install git make gjs gir1.2-gtk-4.0 gir1.2-adw-1 libglib2.0-bin python3 zip
+```
+
+**Arch Linux** (up-to-date system with GNOME Shell 51)
+
+```bash
+sudo pacman -S --needed git make gjs gtk4 libadwaita glib2 python zip
+```
+
+Fedora is tested. The package lists for other distributions are provided for convenience; those installations are not yet tested.
+
+Clone, build, and install as your normal user:
 
 ```bash
 git clone https://github.com/jhakuzi/Lumon.git
 cd Lumon
+make build
 make install
 ```
 
 Log out and back in, then enable Lumon as above. Use either the system RPM or a user-local installation, not both.
+
+For development, run `make check` to validate the code and run the tests, or `make pack` to produce an extension ZIP.
 
 ## Use Lumon
 
